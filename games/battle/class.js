@@ -22,7 +22,7 @@
   const ROOT='mpRooms', LOG='mpLog', ROOM_TTL=3*3600*1000;
   const MAX_STUDENTS=50;       // 1ルームの生徒の上限
   const READY_MS=3500;         // 1問目の前のカウントダウン
-  const GRACE_MS=800;          // 時間切れ・全員回答のあと、締め切るまでの余裕（通信の遅れの分）
+  const GRACE_MS=800;          // 時間切れのあと、締め切るまでの余裕（通信の遅れの分）
   const NAME_KEY='classNames_v1', SET_KEY='classSettings_v1';
   const N_OPTS=[5,10,15,20], LIMIT_OPTS=[0,10,15,20,30,45,60,90];
   const DEMO=/[?&]demo=1\b/.test(location.search);
@@ -222,12 +222,9 @@
     if(left>0){ const c=$('hReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
     if(r.mount!=='game:'+m.view) renderHost();
     drawTime($('hTime'),m);
-    // 時間切れか、接続中の全員が答えたら締め切る（回答を変える人のために少し待つ）
-    const live=students(r).filter(p=>r.conn[p]===true);
-    const all=live.length>0&&live.every(p=>ansOf(r,p,m.idx));
-    if(!all) r.allAt=0; else if(!r.allAt) r.allAt=Date.now();
+    // 自動で締め切るのは時間切れのときだけ。全員が答えても、選び直せるように先生が締め切るまで待つ（2026-12-27 先生）
     const over=m.limit&&-left>=m.limit*1000+GRACE_MS;
-    if((over||(all&&Date.now()-r.allAt>GRACE_MS))&&r.closing!==m.round+'-'+m.idx){
+    if(over&&r.closing!==m.round+'-'+m.idx){
       const key=r.closing=m.round+'-'+m.idx;
       step({phase:'closed'}).then(()=>{ if(r.meta.phase==='ask'&&r.closing===key) r.closing=false; });
     }
@@ -348,7 +345,7 @@
       if(setHTML(side,`<div class="right">正解 ${rightHTML(q)}</div><div><b>${S.length}人中 ${right}人が正解</b></div><div>${q.explanation}</div>`)) fit(side,side.parentElement,1.35);
     }else{
       side.style.fontSize='';
-      setHTML(side,`<div class="count"><b>${done}</b><small> / ${S.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>`);
+      setHTML(side,`<div class="count"><b>${done}</b><small> / ${S.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>${m.phase==='ask'&&S.length&&done===S.length?'<div class="right">全員回答！</div>':''}`);
     }
     if(view==='grid') renderCells(r,q,S); else renderRows(r,q,S);
   }
