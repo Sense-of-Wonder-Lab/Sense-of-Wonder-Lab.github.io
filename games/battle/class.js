@@ -9,7 +9,8 @@
          class.html#host-1234 … そのルームを作った先生の画面（再読み込み・スマホでの遠隔操作用）
          ?demo=1 … 同じアカウントでもタブごとに別の生徒になる（動作確認用）
 
-   Firebase は対戦と同じ mpRooms/{code} を使う。ルールの変更はいらない（battle.js 冒頭のルールのまま）。
+   Firebase は対戦と同じ mpRooms/{code} を使う。ルールは battle.js 冒頭。
+   ルームを作れるのは管理者だけ（画面では RB.isAdmin()、サーバーでは 2026-12-27 のルールで防ぐ）。
      meta    {mode:'class', status:'class', host(uid), hostName, genre, created, log, round, phase, view,
               qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数]}}
              phase … lobby 待機 / ask 回答中 / closed 締切 / reveal 正解発表 / end 結果 / bye 解散
@@ -94,7 +95,7 @@
         <button class="btn main" id="cJoin">参加する</button>
       </form>
       <div class="err" id="cErr" role="alert">${esc(msg||'')}</div>
-      <div class="card">
+      <div class="card" id="cTeacher" hidden>
         <h2>先生：授業を始める</h2>
         <div class="muted">この画面を教室のモニターに映してください。生徒はQRコードか4桁のコードで参加します（最大${MAX_STUDENTS}人）。</div>
         <button class="btn" id="cHost">ルームを作る</button>
@@ -109,6 +110,8 @@
       if(!DEMO){ names[m.uid]=name; save(NAME_KEY,names); }
       run($('cJoin'),join(inp.value,name));
     };
+    const teacher=$('cTeacher');
+    RB.isAdmin().then(ok=>{ teacher.hidden=!ok; });
     $('cHost').onclick=()=>run($('cHost'),create());
   }
   async function readMeta(code){
@@ -119,7 +122,10 @@
   }
 
   /* ================= 先生 ================= */
+  // ルームを作って進行できるのは管理者だけ（2026-12-27 先生）。生徒はコードで参加する
+  async function needAdmin(){ if(!await RB.isAdmin()) throw new Error('授業モードを始められるのは管理者だけです'); }
   async function create(){
+    await needAdmin();
     const m=me(), log=getDb().ref(LOG).push().key;
     for(let i=0;i<10;i++){
       const code=String(1000+Math.floor(Math.random()*9000));
@@ -135,6 +141,7 @@
     throw new Error('ルームを作れませんでした。時間をおいてもう一度試してください');
   }
   async function resumeHost(code){
+    await needAdmin();
     const meta=await readMeta(code);
     if(meta.host!==me().uid) throw new Error('このルームを作った先生のアカウントでログインしてください');
     return host(code);
