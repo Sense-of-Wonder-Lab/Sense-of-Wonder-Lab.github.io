@@ -42,6 +42,11 @@
      }
    }
 
+   2026-12-27 追加（授業モードの部屋を作る・進めるのは管理者だけ）: mpRooms の .write 2つを次に置き換える
+     （管理者の条件 は users の ".read" と同じもの）
+   "$code" の ".write": "auth != null && (!data.exists() || !data.child('meta/created').exists() || data.child('meta/created').val() < now - 10800000) && (newData.child('meta/mode').val() !== 'class' || (管理者の条件))"
+   "meta" の ".write":  "auth != null && data.exists() && ((data.child('mode').val() !== 'class' && newData.child('mode').val() !== 'class') || (管理者の条件))"
+
    プレイ記録（ゴースト用）:
      rbRecs/{uid}/{push}  ゴールした試合すべて {ms, log, genre, n, at}
      rbBestF/{分野}/{uid} その人の分野ごとのベスト {ms, log, name, genre, at}（分野は basic/aro/ali/ino/pol）
@@ -210,6 +215,8 @@ const RB=(function(){
   }
   const serverNow=()=>Date.now()+offset;
 
+  // 管理者かどうか（Firebase のルールで users を読めるのは管理者だけ）
+  function isAdmin(){ return firebase.database().ref('users').limitToFirst(1).once('value').then(()=>true,()=>false); }
   // 授業モード（class.html）のルーム。mpRooms を共有しているので、コードを入れた人は授業モードのページへ送る
   function goClass(code){ location.href='class.html'+location.search+'#'+code; return new Promise(()=>{}); }
   // 物理基礎クエスト（szs-physics.github.io/physics-quest/battle.html）のルーム。mpRooms を共有しているので、化学では一覧に出さず入れない
@@ -341,8 +348,7 @@ const RB=(function(){
   async function intrude(code){
     if(!/^\d{4}$/.test(code)) throw new Error('4桁の数字を入れてね');
     const m=me(); if(!m) throw new Error('ログインしてね');
-    try{ await getDb().ref('users').limitToFirst(1).once('value'); }
-    catch(e){ throw new Error('乱入は管理者だけです'); }
+    if(!await isAdmin()) throw new Error('乱入は管理者だけです');
     const meta=(await getDb().ref(ROOT+'/'+code+'/meta').once('value')).val();
     if(!meta) throw new Error('そのコードのルームは見つかりませんでした');
     if(meta.mode==='class') return goClass(code);
@@ -1019,7 +1025,7 @@ const RB=(function(){
         <input class="rb-codein" id="rbCode" type="tel" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="4桁のコード">
         <button class="bigbtn" id="rbJoin">参加する</button>
       </div>
-      <div class="card-ui"><b>🏫 授業モード</b><div class="muted">先生が進行して、全員で同じ問題を解きます。教室のモニターに、みんなの○×や選んだ選択肢を映せます。</div><button class="bigbtn secondary" id="rbClass">授業モードへ</button></div>
+      <div class="card-ui" id="rbClassCard" hidden><b>🏫 授業モード</b><div class="muted">先生が進行して、全員で同じ問題を解きます。教室のモニターに、みんなの○×や選んだ選択肢を映せます。</div><button class="bigbtn secondary" id="rbClass">授業モードへ</button></div>
       <div class="rb-err" id="rbErr"></div>
       ${DEMO&&m?`<div class="muted">デモモード：このタブは「${esc(m.name)}」として参加します（タブごとに別の参加者になります）</div>`:''}`;
     const err=document.getElementById('rbErr');
@@ -1050,6 +1056,9 @@ const RB=(function(){
       saveFieldPref({field,genre:sel.value});
       run(createRoom(sel.value));
     };
+    // 授業モードを開けるのは管理者だけ（2026-12-27 先生）。生徒は授業のコードを「参加する」に入れれば入れる
+    const classCard=document.getElementById('rbClassCard');
+    isAdmin().then(ok=>{ classCard.hidden=!ok; });
     document.getElementById('rbClass').onclick=()=>{ location.href='class.html'+location.search; };
     const code=document.getElementById('rbCode');
     code.oninput=()=>{ code.value=code.value.replace(/\D/g,'').slice(0,4); };
@@ -1075,5 +1084,5 @@ const RB=(function(){
   // 授業モード（class.js）でも同じ問題を使う
   const questions={loadAll, get:Q, fieldList, scopeOptions, scopeLabel, buildPool, preload:preloadQ};
 
-  return {openHome, intrudeFromLink, preload, active, playing, quit, questions};
+  return {openHome, intrudeFromLink, preload, active, playing, quit, questions, isAdmin};
 })();
