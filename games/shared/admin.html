@@ -1034,8 +1034,8 @@ function renderRooms(){
       live: !!meta.created && now-meta.created < ROOM_TTL};
   }).sort((a,b)=>b.created-a.created);
   const live = rows.filter(x=>x.live), old = rows.filter(x=>!x.live);
-  const hostName = x => (x.mem[x.meta.host] && x.mem[x.meta.host].name) || '（退室済み）';
-  const status = x => x.meta.status==='play' ? '<b style="color:#dc2626">対戦中</b>' : '待機中';
+  const hostName = x => (x.mem[x.meta.host] && x.mem[x.meta.host].name) || x.meta.hostName || '（退室済み）';
+  const status = x => x.meta.mode==='class' ? '授業モード' : x.meta.status==='play' ? '<b style="color:#dc2626">対戦中</b>' : '待機中';
   const intrudeUrl = code => '../battle/index.html#intrude-'+code;
   const table = (list, withBtn) => `<table><thead><tr><th>コード</th><th>状態</th><th>出題</th><th>作った人</th><th>参加者</th><th>作成</th>${withBtn?'<th></th>':''}</tr></thead><tbody>`
     + list.map(x=>`<tr>
@@ -1045,7 +1045,7 @@ function renderRooms(){
         <td>${escapeHtml(hostName(x))}</td>
         <td>${x.pids.length}人（接続中 ${x.online}）<div class="noProg" style="font-size:11.5px">${x.pids.map(p=>escapeHtml(x.mem[p].name||'?')).join('、')}</div></td>
         <td>${fmtDateTime(x.created)}</td>
-        ${withBtn?`<td><a class="tabbtn" style="text-decoration:none;display:inline-block" href="${intrudeUrl(encodeURIComponent(x.code))}" target="_blank" rel="noopener">乱入</a></td>`:''}
+        ${withBtn?`<td>${x.meta.mode==='class'?'':`<a class="tabbtn" style="text-decoration:none;display:inline-block" href="${intrudeUrl(encodeURIComponent(x.code))}" target="_blank" rel="noopener">乱入</a>`}</td>`:''}
       </tr>`).join('') + '</tbody></table>';
   document.getElementById('roomsTable').innerHTML =
     (live.length ? table(live, true) : '<div class="resultCount">いま入れるルームはありません</div>')
@@ -1090,9 +1090,9 @@ function battleRows(){
         const lastT = ans.reduce((m,a)=>Math.max(m, a.t||0), 0);
         ps.push({pid, uid:p.uid||pid, name:blName(p.uid, p.name || (st.players||{})[pid]), ans,
           n:ans.length, c:ans.filter(a=>a.ok===1).length, end:p.end,
-          ms: p.end>0 ? p.end : lastT});
+          ms: st.mode==='class' ? ans.reduce((n,a)=>n+(a.t||0), 0) : p.end>0 ? p.end : lastT});  // 授業モードの t は1問ごとの時間
       }
-      rounds.push({round:+rn, at:st.at||0, genre:st.genre||info.genre, ghost:st.ghost||null, ghostMs:st.ghostMs||null, ps});
+      rounds.push({round:+rn, at:st.at||0, genre:st.genre||info.genre, ghost:st.ghost||null, ghostMs:st.ghostMs||null, cls:st.mode==='class', ps});
     }
     rounds.sort((a,b)=>a.round-b.round);
     rooms.push({key, code:info.code||'?', host:info.host, hostName:blName(info.host, info.hostName), genre:info.genre, created:info.created||0, rounds});
@@ -1121,7 +1121,7 @@ function renderBattleLog(){
       document.getElementById('battleLogDetail').innerHTML = `<b>ルーム ${escapeHtml(r.code)}（${escapeHtml(r.hostName)} が作成・${fmtDateTime(r.created)}）</b>`
         + r.rounds.map(x=>`<div style="margin-top:10px;font-weight:700">第${x.round}試合 ${fmtDateTime(x.at)}${x.ghost?`　👻 ${escapeHtml(x.ghost)}（${blMs(x.ghostMs)}）と対戦`:''}</div>
           <table><thead><tr><th>名前</th><th>結果</th><th>時間</th><th>解答数</th><th>正答率</th><th>1問ずつ（○×）</th></tr></thead><tbody>`
-          + x.ps.sort((a,b)=>(b.end>0)-(a.end>0)||(a.end>0?a.end-b.end:b.c-a.c)).map(p=>`<tr><td>${escapeHtml(p.name)}</td><td>${endLabel(p)}</td><td>${blMs(p.ms)}</td><td>${p.n}</td><td>${blPct(p.c,p.n)}</td>
+          + x.ps.sort((a,b)=>(b.end>0)-(a.end>0)||(a.end>0?a.end-b.end:b.c-a.c)).map(p=>`<tr><td>${escapeHtml(p.name)}</td><td>${x.cls?'授業':endLabel(p)}</td><td>${blMs(p.ms)}</td><td>${p.n}</td><td>${blPct(p.c,p.n)}</td>
             <td style="font-size:12px">${p.ans.map(a=>`<span title="${escapeHtml(battleQText(a.q).q)}" style="color:${a.ok===1?'#16a34a':'#dc2626'}">${a.ok===1?'○':'×'}</span>`).join('')}</td></tr>`).join('')
           + '</tbody></table>').join('');
     });

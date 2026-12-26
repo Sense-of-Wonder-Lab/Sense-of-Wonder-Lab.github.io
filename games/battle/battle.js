@@ -210,6 +210,8 @@ const RB=(function(){
   }
   const serverNow=()=>Date.now()+offset;
 
+  // 授業モード（class.html）のルーム。mpRooms を共有しているので、コードを入れた人は授業モードのページへ送る
+  function goClass(code){ location.href='class.html'+location.search+'#'+code; return new Promise(()=>{}); }
   // 物理基礎クエスト（szs-physics.github.io/physics-quest/battle.html）のルーム。mpRooms を共有しているので、化学では一覧に出さず入れない
   const isPhy=genre=>/^F:phy(:|$)/.test(genre||'');
   /* ---------- 開設中のルーム一覧（ルームに入るカードに出す。誰でも読める） ---------- */
@@ -323,6 +325,7 @@ const RB=(function(){
     const snap=await getDb().ref(ROOT+'/'+code+'/meta').once('value');
     const meta=snap.val();
     if(!meta||!meta.created||serverNow()-meta.created>ROOM_TTL) throw new Error('そのコードのルームは見つかりませんでした');
+    if(meta.mode==='class') return goClass(code);
     if(isPhy(meta.genre)) throw new Error('そのコードは物理基礎クエストの対戦のルームです');
     const memSnap=await getDb().ref(ROOT+'/'+code+'/members').once('value');
     const mem=memSnap.val()||{};
@@ -342,6 +345,7 @@ const RB=(function(){
     catch(e){ throw new Error('乱入は管理者だけです'); }
     const meta=(await getDb().ref(ROOT+'/'+code+'/meta').once('value')).val();
     if(!meta) throw new Error('そのコードのルームは見つかりませんでした');
+    if(meta.mode==='class') return goClass(code);
     await enterRoom(code);
     if(meta.status==='play'){
       await getDb().ref(ROOT+'/'+code+'/meta/players').transaction(p=>{
@@ -1015,6 +1019,7 @@ const RB=(function(){
         <input class="rb-codein" id="rbCode" type="tel" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="4桁のコード">
         <button class="bigbtn" id="rbJoin">参加する</button>
       </div>
+      <div class="card-ui"><b>🏫 授業モード</b><div class="muted">先生が進行して、全員で同じ問題を解きます。教室のモニターに、みんなの○×や選んだ選択肢を映せます。</div><button class="bigbtn secondary" id="rbClass">授業モードへ</button></div>
       <div class="rb-err" id="rbErr"></div>
       ${DEMO&&m?`<div class="muted">デモモード：このタブは「${esc(m.name)}」として参加します（タブごとに別の参加者になります）</div>`:''}`;
     const err=document.getElementById('rbErr');
@@ -1045,6 +1050,7 @@ const RB=(function(){
       saveFieldPref({field,genre:sel.value});
       run(createRoom(sel.value));
     };
+    document.getElementById('rbClass').onclick=()=>{ location.href='class.html'+location.search; };
     const code=document.getElementById('rbCode');
     code.oninput=()=>{ code.value=code.value.replace(/\D/g,'').slice(0,4); };
     code.onkeydown=e=>{ if(e.key==='Enter') document.getElementById('rbJoin').click(); };
@@ -1066,5 +1072,8 @@ const RB=(function(){
   // ログインの確認を待つあいだに問題データを読み始める
   function preload(){ loadAll(); }
 
-  return {openHome, intrudeFromLink, preload, active, playing, quit};
+  // 授業モード（class.js）でも同じ問題を使う
+  const questions={loadAll, get:Q, fieldList, scopeOptions, scopeLabel, buildPool, preload:preloadQ};
+
+  return {openHome, intrudeFromLink, preload, active, playing, quit, questions};
 })();
