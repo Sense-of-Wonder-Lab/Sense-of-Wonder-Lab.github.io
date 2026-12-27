@@ -1015,7 +1015,8 @@ function setActiveTab(id){
 }
 /* ================= 対戦ルーム（mpRooms/{4桁}：rush_battle.js） ================= */
 const ROOM_TTL = 3*3600*1000;
-const FIELD_LABEL = {aro:'芳香族', ali:'脂肪族', ino:'無機', pol:'高分子'};
+const FIELD_LABEL = {aro:'芳香族', ali:'脂肪族', ino:'無機', pol:'高分子',
+  kyo:'共通テスト', kyo_ino:'共通テスト 無機', kyo_ali:'共通テスト 脂肪族', kyo_aro:'共通テスト 芳香族', kyo_pol:'共通テスト 高分子'};  // kyo は授業モードの共通テストセット
 const BASIC_SCOPE = {all:'化学基礎＋α', bunkei:'化学基礎（文系）', chemBasicsOnly:'化学基礎ALL'};
 function roomGenreLabel(g){
   const m = /^F:(\w+)(?::(\d+))?$/.exec(g||'');
@@ -1080,6 +1081,7 @@ function loadRushFields(){
 }
 function battleQText(qid){
   const [fk, cid] = String(qid).split('|');
+  if(fk==='kyo'){ const it = (allQuestions||[]).find(x=>x.gameKey==='kyotsu' && x.id===cid); return {field:'共通テスト', set:it?it.set:'', q:it?it.q:qid}; }
   if(cid!=null){
     const f = typeof RUSH_FIELDS!=='undefined' && RUSH_FIELDS.find(x=>x.key===fk);
     if(f) for(const d of f.decks){ const it = d.items.find(x=>x.id===cid); if(it) return {field:FIELD_LABEL[fk]||fk, set:d.name, q:String(it.q).replace(/<[^>]+>/g,'')}; }
