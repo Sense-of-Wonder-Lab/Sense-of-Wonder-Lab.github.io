@@ -181,6 +181,24 @@ button:disabled{cursor:default}
   .ctrl{position:sticky;bottom:0;flex-wrap:wrap}
   .ctrl .sp,.ctrl .fs{display:none}
 }
+/* ---- 共通テストセット（長い記述） ---- */
+.key{color:var(--ng);text-decoration:underline;text-underline-offset:.2em}
+.st{display:flex;gap:.4em;font-weight:600;font-size:.86em}
+.st>b{flex:none;color:var(--main)}.st.ok{color:var(--ok)}.st.ok>b{color:inherit}
+.exp{margin-top:.35em;padding-top:.35em;border-top:1px dashed #b6c0cf;font-size:.8em;font-weight:500}
+.exp b.t,.result b.t,.ans b.t,.rev b.t{color:var(--ok)}.exp b.f,.result b.f,.ans b.f,.rev b.f{color:var(--ng)}
+.schoices.combo{display:grid;grid-template-columns:1fr 1fr}
+.sq .st{margin-top:8px;font-size:.92em}
+.stage.grid.long .strip{height:40%}
+.stage.choices.long .left{flex-basis:25%}
+.stage.long .row .txt{flex:0 0 58%;font-size:1.15em}
+.stage.long .row.wide .txt{flex:1;font-size:1.4em}
+.stage.long .row .exp{font-size:.92em}
+.stage.long .combo .row .txt{flex:0 0 18%}
+.stage.long .rows .row.none .txt{flex:none;font-size:1.05em}
+.cell .pt span{white-space:nowrap}
+.stage.long .combo .row{padding-block:.1em}
+@media (max-width:760px){.stage.grid.long .strip{height:auto}.stage.long .row .txt{flex:1}}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -197,6 +215,7 @@ button:disabled{cursor:default}
 <script src="../shared/leaderboard.js?v=44"></script>
 <script src="../shared/qrcode.js"></script>
 <script src="battle.js?v=6"></script>
-<script src="class.js?v=3"></script>
+<script src="class_kyotsu.js?v=1"></script>
+<script src="class.js?v=4"></script>
 </body>
 </html>

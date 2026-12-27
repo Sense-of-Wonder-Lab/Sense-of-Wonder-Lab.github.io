@@ -24,9 +24,20 @@
   const READY_MS=3500;         // 1問目の前のカウントダウン
   const GRACE_MS=800;          // 時間切れのあと、締め切るまでの余裕（通信の遅れの分）
   const NAME_KEY='classNames_v1', SET_KEY='classSettings_v1';
-  const N_OPTS=[5,10,15,20], LIMIT_OPTS=[0,10,15,20,30,45,60,90];
+  const N_OPTS=[5,10,15,20], LIMIT_OPTS=[0,10,15,20,30,45,60,90,120,180];
+  const KY_LIMIT=60;            // 共通テストセットの最初の制限時間（クエストと同じ1問60秒）
   const DEMO=/[?&]demo=1\b/.test(location.search);
-  const QS=RB.questions, Q=QS.get;
+  // 問題：対戦と同じ5分野（RB.questions）＋共通テストセット（class_kyotsu.js）
+  const BQ=RB.questions, KY=KYOTSU, kyQ=new Map();
+  const Q=id=>{
+    if(!KY.isId(id)) return BQ.get(id);
+    if(!kyQ.has(id)){ const q=KY.get(id); if(q) kyQ.set(id,q); }
+    return kyQ.get(id);
+  };
+  const pickSet=genre=>KY.isKyotsu(genre)?KY:BQ;
+  const QS={get:Q, preload:BQ.preload, loadAll:()=>Promise.all([BQ.loadAll(),Promise.allSettled([KY.load()])]).then(x=>x.flat()),
+    fieldList:()=>BQ.fieldList().concat(KY.fieldList()),
+    scopeOptions:f=>pickSet(f).scopeOptions(f), scopeLabel:g=>pickSet(g).scopeLabel(g), buildPool:g=>pickSet(g).buildPool(g)};
   const app=document.getElementById('app');
   const $=id=>document.getElementById(id);
   const TS=()=>firebase.database.ServerValue.TIMESTAMP;
@@ -76,7 +87,8 @@
   const picksOf=a=>a&&typeof a.c==='string' ? a.c.split('').map(Number) : null;
   function isRight(q,a){ const p=picksOf(a); return !!p&&p.length>0&&q.choices.every((c,i)=>c.ok===p.includes(i)); }
   const rightHTML=q=>q.choices.map((c,i)=>c.ok?(q.ox?'':NUM[i]+' ')+imgOf(c.html):'').filter(Boolean).join('　');
-  const preload=(r,i)=>{ const id=(r.meta.qs||[])[i]; if(id) RB.questions.preload(Q(id)); };
+  const rightNo=q=>q.choices.map((c,i)=>c.ok?NUM[i]:'').join('');
+  const preload=(r,i)=>{ const id=(r.meta.qs||[])[i]; if(id) QS.preload(Q(id)); };
 
   /* ================= 入口 ================= */
   function home(code,msg){
@@ -192,7 +204,7 @@
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,limit}));
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n},KY.isKyotsu(genre)?{limitKy:limit}:{limit}));
     const qs=QS.buildPool(genre).slice(0,n), round=(r.meta.round|0)+1;
     const players={}; students(r).forEach(p=>players[p]=r.members[p].name);
     qs.slice(0,2).forEach(id=>QS.preload(Q(id)));
@@ -220,7 +232,7 @@
     const r=room, m=r&&r.meta; if(!m||m.phase!=='ask') return;
     const left=m.startAt-serverNow();
     if(left>0){ const c=$('hReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
-    if(r.mount!=='game:'+m.view) renderHost();
+    if(!/^game/.test(r.mount||'')) renderHost();
     drawTime($('hTime'),m);
     // 自動で締め切るのは時間切れのときだけ。全員が答えても、選び直せるように先生が締め切るまで待つ（2026-12-27 先生）
     const over=m.limit&&-left>=m.limit*1000+GRACE_MS;
@@ -270,7 +282,7 @@
   function renderLobby(r){
     const mon=$('mon'), url=location.origin+location.pathname+'#'+r.code;
     if(mount(r,'lobby')){
-      const set=Object.assign({field:'ino',genre:'',n:10,limit:30},load(SET_KEY,{}));
+      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT},load(SET_KEY,{}));
       const qr=qrcode(0,'M'); qr.addData(url); qr.make();
       const opt=(v,cur,label)=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`;
       mon.innerHTML=`<div class="lobby">
@@ -295,6 +307,8 @@
       const scopes=()=>{
         const o=QS.scopeOptions($('sField').value);
         $('sScope').innerHTML=o.length?o.map(x=>opt(x.value,set.genre,x.label)).join(''):'<option value="">読み込めませんでした</option>';
+        // 共通テストセットは記述が長いので、制限時間を別に覚えておく
+        $('sLimit').value=KY.isKyotsu($('sField').value)?set.limitKy:set.limit;
       };
       $('sField').onchange=scopes; scopes();
       $('hNext').onclick=next; $('hFull').onclick=full;
@@ -314,15 +328,17 @@
     else if(document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
   }
 
+  // 共通テストセットは画面の割り付けが違うので、作り直す単位を分ける
+  const gameKey=(m,q)=>'game:'+(m.view==='choices'?'choices':'grid')+(q.long?':long':'');
   function renderGame(r){
     const m=r.meta, q=Q(m.qs[m.idx]), view=m.view==='choices'?'choices':'grid';
     if(!q){ toast('問題データを読み込めませんでした。ページを読み込み直してください'); return; }
-    if(mount(r,'game:'+view)){
+    if(mount(r,gameKey(m,q))){
       const qa=`<div class="qbox" id="hQ"></div><div class="qbox side"><div class="ans" id="hSide"></div></div>`;
       $('mon').innerHTML=`
         <div class="top"><span class="no" id="hNo"></span><span class="tag" id="hTag"></span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="time" id="hTime"><i></i></div>
-        <div class="stage ${view}">${view==='grid'
+        <div class="stage ${view}${q.long?' long':''}">${view==='grid'
           ? `<div class="strip">${qa}</div><div class="cells" id="hCells"></div>`
           : `<div class="left">${qa}</div><div class="rows" id="hRows"></div>`}</div>
         <div class="ctrl"><button class="btn main" id="hNext"></button>
@@ -338,11 +354,12 @@
     $('hTag').textContent=q.genre;
     $('hNext').textContent=m.phase==='ask'?'締め切る':m.phase==='closed'?'正解発表':i+1<m.qs.length?'次の問題へ':'結果を見る';
     drawTime($('hTime'),m);
-    if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
+    const stmts=q.long&&!q.combo&&view==='grid'?q.choices.map((c,k)=>`<div class="st${m.phase==='reveal'&&c.ok?' ok':''}"><b>${NUM[k]}</b><span>${c.html}</span></div>`).join(''):'';
+    if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${stmts}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
     const right=S.filter(p=>isRight(q,ansOf(r,p,i))).length;
     const side=$('hSide');
     if(m.phase==='reveal'){
-      if(setHTML(side,`<div class="right">正解 ${rightHTML(q)}</div><div><b>${S.length}人中 ${right}人が正解</b></div><div>${q.explanation}</div>`)) fit(side,side.parentElement,1.35);
+      if(setHTML(side,`<div class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</div><div><b>${S.length}人中 ${right}人が正解</b></div><div>${q.exps&&view==='choices'?'':q.explanation}</div>`)) fit(side,side.parentElement,1.35);
     }else{
       side.style.fontSize='';
       setHTML(side,`<div class="count"><b>${done}</b><small> / ${S.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>${m.phase==='ask'&&S.length&&done===S.length?'<div class="right">全員回答！</div>':''}`);
@@ -390,7 +407,7 @@
       if(el.className!==cn) el.className=cn;
       const mk=rev&&a?`<div class="mk">${ok?'○':'×'}</div>`:`<div class="mk word">${a?'回答ずみ':rev||m.phase==='closed'?'未回答':'考え中'}</div>`;
       const pick=rev&&a&&!q.ox?picksOf(a).map(k=>NUM[k]).join('')+'　':'';
-      setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div>${mk}<div class="pt">${pick}${sc.score}問正解${sc.streak>=3?` 🔥${sc.streak}`:''}</div>`);
+      setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div>${mk}<div class="pt">${pick}<span>${sc.score}問正解</span>${sc.streak>=3?` <span>🔥${sc.streak}</span>`:''}</div>`);
     });
     layoutCells(S.length);
   }
@@ -401,16 +418,20 @@
     const chip=p=>`<span class="chip">${esc(r.members[p].name)}</span>`;
     let html=q.choices.map((c,k)=>{
       const who=show?S.filter(p=>{ const x=picksOf(ansOf(r,p,i)); return x&&x.includes(k); }):[];
-      return `<div class="row${show?'':' wide'}${rev?(c.ok?' ok':' dim'):''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}</div>`
+      return `<div class="row${show?'':' wide'}${rev?(c.ok?' ok':' dim'):''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</div>`
         +(show?`<div class="who">${who.map(chip).join('')}</div><div class="n">${who.length}<small>人</small></div>`:'')+'</div>';
     }).join('');
     const yet=S.filter(p=>!ansOf(r,p,i));
     if(yet.length) html+=`<div class="row none"><div class="txt">${show?'未回答':'考え中'}</div><div class="who">${yet.map(chip).join('')}</div></div>`;
     const box=$('hRows');
     box.classList.toggle('many',q.choices.length>4);
+    box.classList.toggle('combo',!!q.combo);
     if(setHTML(box,html)){
+      box.style.fontSize='';
       // 名前が多くて枠からはみ出すときは、名前の文字を小さくする
       for(let s=1.15;s>=.6;s-=.09){ box.style.setProperty('--chip',s+'em'); if(box.scrollHeight<=box.clientHeight+1) break; }
+      // それでもはみ出す長い記述は、全体の文字を小さくする
+      for(let s=.95;s>=.6&&box.scrollHeight>box.clientHeight+1;s-=.05) box.style.fontSize=s+'em';
     }
   }
 
@@ -512,17 +533,17 @@
     const same=sent&&sent.join('')===r.sel.slice().sort().join('');
     const choices=q.choices.map((c,k)=>{
       const on=mine.includes(k);
-      return `<button class="sc${rev?(c.ok?' ok':on?' ng':''):on?' sel':''}" data-i="${k}" aria-pressed="${on}" ${open?'':'disabled'}>${q.ox?'':`<b>${k+1}</b>`}<span>${imgOf(c.html)}</span></button>`;
+      return `<button class="sc${rev?(c.ok?' ok':on?' ng':''):on?' sel':''}" data-i="${k}" aria-pressed="${on}" ${open?'':'disabled'}>${q.ox?'':`<b>${k+1}</b>`}<span>${imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</span></button>`;
     }).join('');
     let foot;
     if(rev){
       const ok=isRight(q,a);
-      foot=`<div class="result ${ok?'ok':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':'未回答'}</b>${ok?'':`<div><b>正解 ${rightHTML(q)}</b></div>`}<div>${q.explanation}</div></div>`;
+      foot=`<div class="result ${ok?'ok':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':'未回答'}</b>${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
     }else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
     else foot=(q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:'')
       +(sent?'<div class="status">送りました。締切までは変えられます</div>':`<div class="muted" style="text-align:center">${q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね'}</div>`);
     const changed=setHTML(box,head+`<div class="time" id="sTime"><i></i></div><div class="sq">${imgOf(q.pic)}<div>${q.q}</div></div>
-      <div class="schoices${q.ci?' imgs':''}${q.ox?' ox':''}">${choices}</div>${foot}`);
+      <div class="schoices${q.ci?' imgs':''}${q.ox?' ox':''}${q.combo?' combo':''}">${choices}</div>${foot}`);
     drawTime($('sTime'),m);
     if(!changed) return;
     box.querySelectorAll('.sc').forEach(b=>b.onclick=()=>{
