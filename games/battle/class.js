@@ -5,9 +5,11 @@
    先生の画面（モニター）は2つを切り替えられる：
      grid    … 人数分に分割し、正解発表で一斉に ○／× を出す
      choices … 選択肢を並べ、締切のあと誰がどれを選んだかを出す
-   遊び方（meta.style）は3つ：
+   遊び方（meta.style）は4つ：
      ''     全員で解く。正解数で順位を決める
      speed  スピード：全員が答え、正解した人の中で早い順に SPEED_PTS の点が入る
+     sum    正解した人数の勝負（チーム戦だけ）：制限時間まで全員が答え、正解した人の数がチームの得点になる。
+            ミスが dobon 回になった人は、それまでの得点が没収され、そのあとの問題に参加できない。時間切れもミスに数える
      buzz   早押し：全員がいつでも選択肢を押せる（1問に1回）。押した速さの順に正誤を見て、最初の正解者が1点。
             win 点を先に取れば勝ち。正解が出るまで続き、正解発表のボタンはなく、正解した瞬間に○を出す。
             ミスが dobon 回になった人は、そのあとの問題に参加できない（ドボン）
@@ -22,7 +24,8 @@
               pace(正解発表から次の問題までの秒・0は先生が進める), revAt(正解発表の時刻), hold(自動で進むのを止めている),
               review(全問解いてから最後に答え合わせ), rv(その答え合わせ中。idx は1問目に戻る),
               style, win(早押しの勝利得点), dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
-              out:{pid:true}(この問題で間違えた人), last:{pid,name}(この問題の正解者)}
+              out:{pid:true}(この問題で間違えた人), last:{pid,name}(この問題の正解者),
+              lost:{pid:得点}(sum でこの問題でドボンになり、没収された得点。0もある)}
              phase … lobby 待機 / ready 1問目の前のカウントダウン / ask 回答中 / closed 締切 / check 全問おわり / reveal 正解発表 / end 結果 / bye 解散
              status を 'wait' にしないので、対戦の「開設中のルーム」には出ない
      members/{pid} {name, joined, back(最後に参加を押した時刻。外したあとなら先生の画面が kick を消し、部屋に戻れる)}   conn/{pid} true か 切断時刻
@@ -43,9 +46,10 @@
   const KY_LIMIT=60;            // 共通テストセットの最初の制限時間（クエストと同じ1問60秒）
   // スピードの配点：マリオカート8 デラックスの順位ごとの点。13番目からも、正解なら1点
   const SPEED_PTS=[15,12,10,9,8,7,6,5,4,3,2,1];
-  const STYLES=[['','全員で解く'],['speed','スピード（早い正解ほど高得点）'],['buzz','早押し（最初の正解者が得点）']];
+  const STYLES=[['','全員で解く'],['speed','スピード（早い正解ほど高得点）'],['sum','チーム戦：正解した人数が得点'],['buzz','早押し（最初の正解者が得点）']];
   const DOBON_OPTS=[0,1,2,3,5];
   const BUZZ_WAIT=250;         // 早押しで、回答が届いてから、通信の遅れで後から届く早い回答を待つ時間
+  const SUM_SET={sN:10,sDobon:3}, SUM_TEAMS=2;  // 正解した人数の勝負の最初の設定（2026-12-28 先生：10問・3回でドボン）
   const WIN=3, WIN_OPTS=[1,2,3,4,5,7,10,15,20];  // 早押しの勝利得点：先にこの数だけ正解した人（チーム戦はチームの合計）の勝ち
   const BUZZ_N=[40,150];       // 早押しで用意する問題数の下限と上限。勝者が決まったところで終わる
   const DEMO=/[?&]demo=1\b/.test(location.search);
@@ -137,9 +141,11 @@
   // 最後にまとめて答え合わせ：ask を全問くり返す → check → reveal を1問目から順に → end
   const REVIEWS=[['','1問ごと'],['last','全問のあとにまとめて']];
   const secret=m=>!!m.review&&!m.rv;  // 答え合わせの前なので、正誤の分かるもの（正解数・得点）を出さない
-  const isBuzz=m=>m.style==='buzz', hasPts=m=>!!m.style;
+  const isBuzz=m=>m.style==='buzz', isSum=m=>m.style==='sum', hasMiss=m=>isBuzz(m)||isSum(m), hasPts=m=>!!m.style;
   const totOf=(m,p)=>(m.tot||{})[p]||0, missOf=(m,p)=>(m.miss||{})[p]||0;
-  const isDead=(m,p)=>isBuzz(m)&&m.dobon>0&&missOf(m,p)>=m.dobon;
+  const isDead=(m,p)=>hasMiss(m)&&m.dobon>0&&missOf(m,p)>=m.dobon;
+  const lostOf=(m,p)=>(m.lost||{})[p];  // この問題でドボンになった人だけ値がある
+  const wasDead=(m,p)=>isDead(m,p)&&lostOf(m,p)==null;  // 前の問題までにドボンになった人
   const canTry=(m,p)=>!isDead(m,p)&&!(m.out||{})[p];
   const plus=(o,p,n)=>Object.assign({},o,{[p]:((o||{})[p]||0)+n});
   const winOf=m=>m.win||WIN;
@@ -194,10 +200,11 @@
   // チームの得点。強い順に並べて rank を付ける。gain はこの問題で入った点
   function teamScores(r){
     const m=r.meta, i=m.idx, q=Q((m.qs||[])[i]), rev=m.phase==='reveal', done=rev||m.phase==='end';
-    const L=[...Array(m.teams)].map((_,k)=>({k,n:0,sum:0,gain:0}));
+    const L=[...Array(m.teams)].map((_,k)=>({k,n:0,sum:0,gain:0,lost:0}));
     students(r).forEach(p=>{
       const t=L[teamOf(m,p)]; if(!t) return;
       t.n++; t.sum+=secret(m)?0:hasPts(m)?totOf(m,p):scoreOf(r,p,done?i:i-1).score;
+      if(rev) t.lost+=lostOf(m,p)||0;
       if(rev) t.gain+=hasPts(m)?(m.got||{})[p]||0:isRight(q,ansOf(r,p,i))?1:0;
     });
     const T=L.filter(t=>t.n);
@@ -209,7 +216,7 @@
   const many=(el,n)=>{ el.style.setProperty('--n',Math.min(n,8)); el.classList.toggle('many',n>4); };  // 5チームからは小さくして並べる
   const teamBar=r=>{
     const {list}=teamScores(r), top=Math.max(...list.map(t=>t.val),0);
-    return list.map(t=>`<div class="team t${t.k}" style="--w:${top?Math.round(t.val/top*100):0}%"><b>${t.rank===1&&top?'👑':''}${TEAMS[t.k]}</b><span>${t.text}</span>${t.gain?`<em>+${t.gain}</em>`:''}</div>`).join('');
+    return list.map(t=>`<div class="team t${t.k}" style="--w:${top?Math.round(t.val/top*100):0}%"><b>${t.rank===1&&top?'👑':''}${TEAMS[t.k]}</b><span>${t.text}</span>${t.gain?`<em>+${t.gain}</em>`:''}${t.lost?`<em>💥−${t.lost}</em>`:''}</div>`).join('');
   };
 
   /* ================= 入口 ================= */
@@ -334,13 +341,13 @@
       return c?Object.assign(m,c):undefined;
     },undefined,false).catch(e=>{ console.warn('[CLASS]',e); toast('通信できませんでした。もう一度押してください'); });
   }
-  const CLEAR={revAt:null,hold:null,got:null,out:null,last:null};  // 1問ごとに消すもの
+  const CLEAR={revAt:null,hold:null,got:null,out:null,last:null,lost:null};  // 1問ごとに消すもの
   function begin(){
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    const pace=+$('sPace').value, style=$('sStyle').value, review=style==='buzz'?'':$('sReview').value, dobon=+$('sDobon').value, win=+$('sWin').value;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon,win},style==='buzz'?{}:{review},KY.isKyotsu(genre)?{limitKy:limit,paceKy:pace,calc:$('sCalc').value}:{limit,pace}));
+    const pace=+$('sPace').value, style=$('sStyle').value, review=['buzz','sum'].includes(style)?'':$('sReview').value, dobon=+$('sDobon').value, win=+$('sWin').value;
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon,win},['buzz','sum'].includes(style)?{}:{review},KY.isKyotsu(genre)?{limitKy:limit,paceKy:pace,calc:$('sCalc').value}:{limit,pace}));
     let qs=QS.buildPool(genre);
     // 早押しは、必ず勝者が決まる数（人数かチーム数 ×（勝利得点−1）＋1）を目安に用意する
     const sides=r.meta.teams||students(r).length, need=style==='buzz'?Math.min(BUZZ_N[1],Math.max(BUZZ_N[0],sides*(win-1)+1)):n;
@@ -382,7 +389,7 @@
     return step({phase:'end',final,finalT,skill});
   }
   // 正解発表の段階へ。スピードはここで得点をつける
-  const reveal=(r,m)=>Object.assign({phase:'reveal',revAt:serverNow()},m.style==='speed'?speedPoints(r,m):{});
+  const reveal=(r,m)=>Object.assign({phase:'reveal',revAt:serverNow()},m.style==='speed'?speedPoints(r,m):isSum(m)?sumPoints(r,m):{});
   // 回答を締め切る。自動で進めるときは、そのまま正解発表まで進む
   const finish=r=>step(secret(r.meta)?(hasNext(r)?askNext(r):{phase:'check'}):r.meta.pace||isBuzz(r.meta)?x=>reveal(r,x):{phase:'closed'});
   // 早押しは、勝者が決まるか全員がドボンになったら、残りの問題は出さない
@@ -398,6 +405,17 @@
     const got={}; let tot=m.tot||{};
     speedOrder(r,m.idx).forEach(x=>{ got[x.pid]=x.pts; tot=plus(tot,x.pid,x.pts); });
     return {got,tot};
+  }
+  // 未回答もミスに数える（2026-12-28 先生）。ただし、通信が切れている人と、この問題の途中で参加した人は数えない
+  // 正解した人は1点。ミスが dobon 回になった人は、持っている得点が0になる（チームの合計からも引かれる）
+  function sumPoints(r,m){
+    const q=Q(m.qs[m.idx]), got={}, lost={}, out={}; let tot=m.tot||{}, miss=m.miss||{};
+    students(r).filter(p=>!isDead(m,p)&&(ansOf(r,p,m.idx)||r.conn[p]===true&&(r.members[p].joined||0)<=m.startAt)).forEach(p=>{
+      if(isRight(q,ansOf(r,p,m.idx))){ got[p]=1; tot=plus(tot,p,1); return; }
+      out[p]=true; miss=plus(miss,p,1);
+      if(m.dobon&&miss[p]>=m.dobon){ lost[p]=tot[p]||0; tot=Object.assign({},tot,{[p]:0}); }
+    });
+    return {got,tot,miss,lost,out};
   }
   // 早押しで答えた人を、押した速さの順に並べる
   function pressOrder(r){
@@ -499,6 +517,7 @@
   }
   const ruleText=m=>isBuzz(m)
     ? `🔔 早押し：わかったら選択肢を押す（1問に1回）。最初の正解者が1点、${winOf(m)}点先取で勝ち${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
+    : isSum(m)?`👥 正解した人の数が、チームの得点${m.dobon?`。ミス（時間切れも）${m.dobon}回でドボン、得点は没収`:''}`
     : '⚡ スピード：早く正解した人から 15・12・10・9・8…点（選び直しなし）';
   function renderCheck(r){
     const m=r.meta;
@@ -551,11 +570,22 @@
       const field=()=>{ scopes(); const ky=KY.isKyotsu($('sField').value); $('sLimit').value=ky?set.limitKy:set.limit; $('sPace').value=ky?set.paceKy:set.pace; };
       $('sField').onchange=field; $('sCalc').onchange=scopes; field();
       r.kicking=false; r.picked=null;
-      $('sTeams').onchange=()=>{ const n=+$('sTeams').value; r.ref.child('meta').update({teams:n,team:n?splitTeams(r,n):null}).catch(()=>toast('変えられませんでした')); };
+      $('sTeams').onchange=()=>{
+        let n=+$('sTeams').value;
+        if(!n&&$('sStyle').value==='sum'){ n=SUM_TEAMS; $('sTeams').value=n; toast('この遊び方はチーム戦だけです'); }
+        r.ref.child('meta').update({teams:n,team:n?splitTeams(r,n):null}).catch(()=>toast('変えられませんでした'));
+      };
       $('hSplit').onclick=()=>r.ref.child('meta/team').set(splitTeams(r,r.meta.teams)).catch(()=>toast('分けられませんでした'));
       $('hKick').onclick=()=>{ r.kicking=!r.kicking; r.picked=null; $('hKick').setAttribute('aria-pressed',r.kicking); renderHost(); };
-      const styles=()=>{ const b=$('sStyle').value==='buzz'; $('lDobon').hidden=$('lWin').hidden=!b; $('lReview').hidden=b; $('lN').hidden=b; };
-      $('sStyle').onchange=styles; styles();
+      const styles=()=>{ const v=$('sStyle').value, b=v==='buzz', t=v==='sum'; $('lWin').hidden=!b; $('lDobon').hidden=!b&&!t; $('lReview').hidden=b||t; $('lN').hidden=b; if(t&&!r.meta.teams){ $('sTeams').value=SUM_TEAMS; $('sTeams').onchange(); } };
+      $('sStyle').onchange=()=>{
+        if($('sStyle').value==='sum'){
+          for(const k in SUM_SET) $(k).value=SUM_SET[k];
+          if($('sLimit').value==='0') $('sLimit').value=KY.isKyotsu($('sField').value)?KY_LIMIT:30;  // 時間で締め切る遊び方なので、なしにはしない
+        }
+        styles();
+      };
+      styles();
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('hBye').onclick=()=>{ if(confirm('ルームを閉じます。生徒の画面も終了します。よろしいですか？')) r.ref.child('meta').update({phase:'bye',created:0}).catch(()=>toast('閉じられませんでした')); };
       $('hMems').onclick=e=>{
@@ -616,7 +646,7 @@
       r.cells={};
     }
     // チーム戦では、同じチームの人を並べる
-    const S=m.teams?students(r).sort((a,b)=>teamOf(m,a)-teamOf(m,b)):students(r), i=m.idx, done=S.filter(p=>ansOf(r,p,i)).length;
+    const S=m.teams?students(r).sort((a,b)=>teamOf(m,a)-teamOf(m,b)):students(r), i=m.idx, A=S.filter(p=>!wasDead(m,p)), done=A.filter(p=>ansOf(r,p,i)).length;  // A はこの問題に答えられる人
     $('hNo').textContent=(m.rv?'答え合わせ　':'')+`第${i+1}問`+(isBuzz(m)?`　${winOf(m)}点先取`:` / ${m.qs.length}`);
     $('hTag').textContent=q.genre;
     $('hNext').textContent=m.phase==='ask'?(secret(m)?(hasNext(r)?'次の問題へ':'回答を終える'):'締め切る'):m.phase==='closed'?'正解発表':nextText(r,m);
@@ -627,20 +657,21 @@
     const stmts=q.long&&!q.combo&&view==='grid'?q.choices.map((c,k)=>`<div class="st${m.phase==='reveal'&&c.ok?' ok':''}"><b>${NUM[k]}</b><span>${c.html}</span></div>`).join(''):'';
     if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${stmts}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
     if(isBuzz(m)) renderBuzz(r);
-    const right=S.filter(p=>isRight(q,ansOf(r,p,i))).length;
+    const right=A.filter(p=>isRight(q,ansOf(r,p,i))).length;
     const side=$('hSide');
     if(m.phase==='reveal'){
-      if(setHTML(side,`<div class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</div>${isBuzz(m)?'':`<div><b>${S.length}人中 ${right}人が正解</b></div>`}${m.style==='speed'?fastHTML(r):''}<div>${q.exps&&view==='choices'?'':q.explanation}</div>`)) fit(side,side.parentElement,1.35);
+      if(setHTML(side,`<div class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</div>${isBuzz(m)?'':`<div><b>${A.length}人中 ${right}人が正解</b></div>`}${isSum(m)?dobonHTML(r,A):''}${m.style==='speed'?fastHTML(r):''}<div>${q.exps&&view==='choices'?'':q.explanation}</div>`)) fit(side,side.parentElement,1.35);
     }else if(isBuzz(m)){
       const top=ranking(r).filter(x=>x.score>0).slice(0,3);
       if(setHTML(side,`<b>いまの順位</b>${top.map(x=>`<div>${['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'} ${nameChip(r,x.pid)} <b>${x.score}点</b></div>`).join('')||'<div class="muted">まだ得点した人はいません</div>'}`)) fit(side,side.parentElement,1.35);
     }else{
       side.style.fontSize='';
-      setHTML(side,`<div class="count"><b>${done}</b><small> / ${S.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>${m.phase==='ask'&&S.length&&done===S.length?'<div class="right">全員回答！</div>':''}`);
+      setHTML(side,`<div class="count"><b>${done}</b><small> / ${A.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>${m.phase==='ask'&&A.length&&done===A.length?'<div class="right">全員回答！</div>':''}`);
     }
     if(view==='grid') renderCells(r,q,S); else renderRows(r,q,S);
   }
   const nameChip=(r,p)=>`<span class="chip${colorOf(r.members,p)}">${mark(r.meta,p)}${esc((r.members[p]||{}).name)}</span>`;
+  const dobonHTML=(r,A)=>A.filter(p=>lostOf(r.meta,p)!=null).map(p=>`<div>💥 ${nameChip(r,p)} <b>ドボン！${lostOf(r.meta,p)?` ${lostOf(r.meta,p)}点没収`:''}</b></div>`).join('');
   const fastHTML=r=>{
     const o=speedOrder(r).filter(x=>(r.meta.got||{})[x.pid]).slice(0,3);
     return o.length?`<div class="fast">${o.map(x=>`<span>⚡${nameChip(r,x.pid)} ${(x.t/1000).toFixed(1)}秒 <b>+${r.meta.got[x.pid]}</b></span>`).join('')}</div>`:'';
@@ -693,6 +724,7 @@
       const sc=scoreOf(r,p,rev?i:i-1);
       const cls=rev?(ok?'ok':a?'ng':'miss'):a?'done':m.phase==='closed'?'miss':'';
       if(isBuzz(m)) return buzzCell(r,q,p,el);
+      if(isSum(m)) return sumCell(r,p,el,cls,a,ok);
       const cn='cell '+cls+teamCls(m,p)+(r.conn[p]===true?'':' off');
       if(el.className!==cn) el.className=cn;
       const mk=rev&&a?`<div class="mk">${ok?'○':'×'}</div>`:`<div class="mk word">${a?'回答ずみ':rev||m.phase==='closed'?'未回答':'考え中'}</div>`;
@@ -703,6 +735,13 @@
     layoutCells(S.length);
   }
 
+  function sumCell(r,p,el,cls,a,ok){
+    const m=r.meta, out=wasDead(m,p), lost=lostOf(m,p), rev=m.phase==='reveal', late=rev&&!a&&(m.out||{})[p];
+    const cn='cell '+(out?'miss':late?'ng':cls)+teamCls(m,p)+(r.conn[p]===true?'':' off');
+    if(el.className!==cn) el.className=cn;
+    const mk=out?'ドボン':rev&&a?(ok?'○':'×'):a?'回答ずみ':late?'時間切れ':rev||m.phase==='closed'?'未回答':'考え中';
+    setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div><div class="mk${mk.length>1?' word':''}">${mk}</div><div class="pt">${lost!=null?`<span>💥ドボン</span>${lost?` <span>${lost}点没収</span>`:''}`:`<span>${totOf(m,p)}点</span> <span>${missText(m,p)}</span>`}</div>`);
+  }
   function buzzCell(r,q,p,el){
     const m=r.meta, a=ansOf(r,p,m.idx), rank=pressOrder(r).indexOf(p);
     const [cls,mk]=(m.got||{})[p]?['ok','○']:(m.out||{})[p]?['ng','×']:isDead(m,p)?['miss','ドボン']:rank>=0?['done',rank+1+'番目']:['',''];
@@ -718,6 +757,7 @@
     const chip=p=>nameChip(r,p)+(rev&&(m.got||{})[p]?`<b class="gp">+${m.got[p]}</b>`:'');
     // 早押しは速い順。回答中は、判定がすんだ人だけ出す。スピードの正解発表は早い順
     const T=p=>(ansOf(r,p,i)||{}).t||0;
+    S=S.filter(p=>!isSum(m)||!wasDead(m,p));
     if(buzz) S=pressOrder(r).filter(p=>rev||(m.out||{})[p]);
     else if(rev&&m.style==='speed') S=S.slice().sort((a,b)=>T(a)-T(b));
     let html=q.choices.map((c,k)=>{
@@ -753,7 +793,7 @@
     if(m.teams) many($('hTeam'),teamScores(r).order.length);
     if(m.teams) setHTML($('hTeam'),teamScores(r).order.map(t=>`<div class="team t${t.k}${t.rank===1?' win':''}"><b>${t.rank===1?'👑 ':t.rank+'位 '}${TEAMS[t.k]}チーム</b><span>${t.text}</span></div>`).join(''));
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
-    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${mark(m,x.pid)}${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${isBuzz(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
+    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${mark(m,x.pid)}${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${hasMiss(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
     const S=students(r);
     const hard=m.qs.map((id,i)=>{ const q=Q(id); return {q,i,n:S.filter(p=>q&&isRight(q,ansOf(r,p,i))).length}; })
       .filter(x=>x.q&&x.i<=(m.idx|0)&&(isBuzz(m)?!x.n:x.n<S.length)).sort((a,b)=>a.n-b.n).slice(0,3);
@@ -820,7 +860,7 @@
   }
   const inTime=m=>m.phase==='ask'&&(!m.limit||serverNow()-m.startAt<m.limit*1000);
   // 早押しは1問に1回だけ。スピードも選び直しなし
-  const canAnswer=(m,r=room)=>inTime(m)&&!(hasPts(m)&&r.ans[m.idx])&&canTry(m,r.me.pid);
+  const canAnswer=(m,r=room)=>inTime(m)&&!((isBuzz(m)||m.style==='speed')&&r.ans[m.idx])&&canTry(m,r.me.pid);
   const openKey=r=>[inTime(r.meta),canAnswer(r.meta,r)].join();  // 時間がたつと変わる、画面の状態
   function send(picked){
     const r=room, m=r.meta, i=m.idx, q=Q(m.qs[i]);
@@ -838,7 +878,7 @@
     const i=m.idx|0, inGame=['ask','closed','reveal'].includes(m.phase);
     const upto=m.phase==='reveal'?i+1:i;
     const got=inGame?m.qs.slice(0,upto).filter((id,k)=>isRight(Q(id),r.ans[k])).length:0;
-    const my=r.me.pid, score=secret(m)?'':hasPts(m)?`<span>${totOf(m,my)}点${isBuzz(m)?'・'+missText(m,my):''}</span>`:`<span>${got}問正解</span>`;
+    const my=r.me.pid, score=secret(m)?'':hasPts(m)?`<span>${totOf(m,my)}点${hasMiss(m)?'・'+missText(m,my):''}</span>`:`<span>${got}問正解</span>`;
     const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${mark(m,my)}${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}${isBuzz(m)?'':'/'+m.qs.length}問目</span>${score}`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
     if(m.phase==='lobby'){ setHTML(box,head+`<div class="wait"><div class="big">参加できました！</div>${teamOf(m,my)==null?'':`<div class="tcard t${teamOf(m,my)}">あなたは ${teamName(teamOf(m,my))}</div>`}<div>前の画面を見て、始まるのを待ってね</div></div>`); return; }
     if(m.phase==='check'){ setHTML(box,head+'<div class="wait"><div class="big">全問おわり！</div><div>前の画面で答え合わせをします</div></div>'); return; }
@@ -857,8 +897,9 @@
     if(isBuzz(m)&&!rev) foot=buzzFoot(r,m,a,open,q);
     else if(rev){
       const ok=isRight(q,a);
-      foot=`<div class="result ${ok?'ok':isBuzz(m)&&!a?'':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':isBuzz(m)?'この問題の答え':'未回答'}${(m.got||{})[my]?` +${m.got[my]}点`:''}</b>${ok&&isBuzz(m)&&m.last&&m.last.pid!==my?`<div>${esc(m.last.name)}さんのほうが早く正解しました</div>`:''}${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
-    }else if(!open&&sent&&inTime(m)) foot='<div class="status">送りました！ みんなの回答を待っています</div>';
+      foot=`<div class="result ${ok?'ok':(isBuzz(m)||wasDead(m,my))&&!a?'':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':isBuzz(m)||wasDead(m,my)?'この問題の答え':isSum(m)&&(m.out||{})[my]?'× 時間切れ':'未回答'}${(m.got||{})[my]?` +${m.got[my]}点`:''}</b>${ok&&isBuzz(m)&&m.last&&m.last.pid!==my?`<div>${esc(m.last.name)}さんのほうが早く正解しました</div>`:''}${isSum(m)&&lostOf(m,my)!=null?`<div><b>💥 ドボン！${lostOf(m,my)?` ${lostOf(m,my)}点が没収されました`:''}</b></div>`:''}${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
+    }else if(isDead(m,my)) foot='<div class="status">💥 ドボン！ ここからはチームを応援してね</div>';
+    else if(!open&&sent&&inTime(m)) foot='<div class="status">送りました！ みんなの回答を待っています</div>';
     else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
     else foot=(q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:'')
       +(sent?'<div class="status">送りました。締切までは変えられます</div>':`<div class="muted" style="text-align:center">${q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね'}</div>`);
