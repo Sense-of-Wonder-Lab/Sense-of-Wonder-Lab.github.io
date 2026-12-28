@@ -37,7 +37,7 @@
   const pickSet=genre=>KY.isKyotsu(genre)?KY:BQ;
   const QS={get:Q, preload:BQ.preload, loadAll:()=>Promise.all([BQ.loadAll(),Promise.allSettled([KY.load()])]).then(x=>x.flat()),
     fieldList:()=>BQ.fieldList().concat(KY.fieldList()),
-    scopeOptions:f=>pickSet(f).scopeOptions(f), scopeLabel:g=>pickSet(g).scopeLabel(g), buildPool:g=>pickSet(g).buildPool(g)};
+    scopeOptions:(f,calc)=>pickSet(f).scopeOptions(f,calc), scopeLabel:g=>pickSet(g).scopeLabel(g), buildPool:g=>pickSet(g).buildPool(g)};
   const app=document.getElementById('app');
   const $=id=>document.getElementById(id);
   const TS=()=>firebase.database.ServerValue.TIMESTAMP;
@@ -219,7 +219,7 @@
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n},KY.isKyotsu(genre)?{limitKy:limit}:{limit}));
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n},KY.isKyotsu(genre)?{limitKy:limit,calc:$('sCalc').value}:{limit}));
     const qs=QS.buildPool(genre).slice(0,n), round=(r.meta.round|0)+1;
     const players={}; students(r).forEach(p=>players[p]=r.members[p].name);
     qs.slice(0,2).forEach(id=>QS.preload(Q(id)));
@@ -297,7 +297,7 @@
   function renderLobby(r){
     const mon=$('mon'), url=location.origin+location.pathname+'#'+r.code;
     if(mount(r,'lobby')){
-      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT},load(SET_KEY,{}));
+      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT,calc:''},load(SET_KEY,{}));
       const qr=qrcode(0,'M'); qr.addData(url); qr.make();
       const opt=(v,cur,label)=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`;
       mon.innerHTML=`<div class="lobby">
@@ -312,6 +312,7 @@
               <div class="sets">
                 <label>分野<select id="sField">${QS.fieldList().map(f=>opt(f.key,set.field,f.label)).join('')}</select></label>
                 <label>範囲<select id="sScope"></select></label>
+                <label id="lCalc">計算問題<select id="sCalc">${[['','すべて'],['nocalc','計算なし'],['calc','計算あり']].map(([v,l])=>opt(v,set.calc,l)).join('')}</select></label>
                 <label>問題数<select id="sN">${N_OPTS.map(n=>opt(n,set.n,n+'問')).join('')}</select></label>
                 <label>制限時間<select id="sLimit">${LIMIT_OPTS.map(s=>opt(s,set.limit,s?s+'秒':'なし')).join('')}</select></label>
               </div>
@@ -320,12 +321,14 @@
         <div class="ctrl"><button class="btn main" id="hNext">スタート</button><span class="muted">スペースキーか → キーでも進められます</span><span class="sp"></span>
           ${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hBye">ルームを閉じる</button></div>`;
       const scopes=()=>{
-        const o=QS.scopeOptions($('sField').value);
-        $('sScope').innerHTML=o.length?o.map(x=>opt(x.value,set.genre,x.label)).join(''):'<option value="">読み込めませんでした</option>';
-        // 共通テストセットは記述が長いので、制限時間を別に覚えておく
-        $('sLimit').value=KY.isKyotsu($('sField').value)?set.limitKy:set.limit;
+        const ky=KY.isKyotsu($('sField').value), o=QS.scopeOptions($('sField').value,$('sCalc').value);
+        const cur=($('sScope').value||set.genre).replace(/\/.*/,'');  // 計算の選び方を変えても、選んだ単元は残す
+        $('lCalc').hidden=!ky;
+        $('sScope').innerHTML=o.length?o.map(x=>opt(x.value,x.value.replace(/\/.*/,'')===cur?x.value:'',x.label)).join(''):'<option value="">読み込めませんでした</option>';
       };
-      $('sField').onchange=scopes; scopes();
+      // 共通テストセットは記述が長いので、制限時間を別に覚えておく
+      const field=()=>{ scopes(); $('sLimit').value=KY.isKyotsu($('sField').value)?set.limitKy:set.limit; };
+      $('sField').onchange=field; $('sCalc').onchange=scopes; field();
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('hBye').onclick=()=>{ if(confirm('ルームを閉じます。生徒の画面も終了します。よろしいですか？')) r.ref.child('meta').update({phase:'bye',created:0}).catch(()=>toast('閉じられませんでした')); };
       $('hMems').onclick=e=>{
