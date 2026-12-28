@@ -786,23 +786,42 @@
     if(mount(r,'end:'+m.round)){
       $('mon').innerHTML=`<div class="top"><span class="no">結果発表${W?`　🎉 ${esc(W.team==null?(r.members[W.pid]||{}).name+'さん':teamName(W.team))}の勝利！`:''}</span><span class="tag">${esc(QS.scopeLabel(m.genre))}</span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="final"><div class="panelbox">${m.teams?'<h2>🏆 チームの結果</h2><div class="tfinal" id="hTeam"></div>':'<h2>🏆 ランキング</h2>'}<div class="scroll" id="hRank"></div></div>
-        <div class="panelbox"><h2>${isBuzz(m)?'だれも正解できなかった問題':'まちがいが多かった問題'}</h2><div class="scroll" id="hHard"></div></div></div>
-        <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
+        <div class="panelbox"><div class="lhead"><h2>📖 問題の振り返り</h2><button class="btn quiet" id="hSort"></button></div><div class="scroll" id="hList"></div></div></div>
+        <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><button class="btn" id="hWide"></button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
+      r.wide=false; r.byMiss=false;
+      $('hWide').onclick=()=>{ r.wide=!r.wide; renderFinal(r); };
+      $('hSort').onclick=()=>{ r.byMiss=!r.byMiss; renderFinal(r); $('hList').scrollTop=0; };
+      $('hList').onclick=e=>{ const b=e.target.closest('.qrow'); if(b) b.setAttribute('aria-expanded',b.parentElement.classList.toggle('open')); };
     }
+    $('mon').querySelector('.final').classList.toggle('wide',r.wide);
+    $('hWide').textContent=r.wide?'🏆 順位も表示':'📖 振り返りを大きく表示';
+    $('hSort').textContent=r.byMiss?'出題順に並べる':'まちがいの多い順に並べる';
     if(m.teams) many($('hTeam'),teamScores(r).order.length);
     if(m.teams) setHTML($('hTeam'),teamScores(r).order.map(t=>`<div class="team t${t.k}${t.rank===1?' win':''}"><b>${t.rank===1?'👑 ':t.rank+'位 '}${TEAMS[t.k]}チーム</b><span>${t.text}</span></div>`).join(''));
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
     setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${mark(m,x.pid)}${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${hasMiss(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
-    const S=students(r);
-    const hard=m.qs.map((id,i)=>{ const q=Q(id); return {q,i,n:S.filter(p=>q&&isRight(q,ansOf(r,p,i))).length}; })
-      .filter(x=>x.q&&x.i<=(m.idx|0)&&(isBuzz(m)?!x.n:x.n<S.length)).sort((a,b)=>a.n-b.n).slice(0,3);
-    setHTML($('hHard'),hard.map(x=>`<div class="hard"><b>第${x.i+1}問${isBuzz(m)?'':`　${S.length}人中 ${x.n}人が正解`}</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div class="right">正解 ${rightHTML(x.q)}</div></div>`).join('')||`<div>${isBuzz(m)?'すべての問題で正解が出ました！':'全員が全問正解！'} 🎉</div>`);
+    setHTML($('hList'),reviewHTML(r));
+  }
+  // 出題した問題の一覧。押すと、選択肢と選んだ人、解説が開く
+  function reviewHTML(r){
+    const m=r.meta, S=students(r);
+    const L=m.qs.slice(0,(m.idx|0)+1).map((id,i)=>{ const q=Q(id); return {q,i,n:S.filter(p=>q&&isRight(q,ansOf(r,p,i))).length}; }).filter(x=>x.q);
+    if(r.byMiss) L.sort((a,b)=>a.n-b.n||a.i-b.i);
+    return L.map(({q,i,n})=>{
+      const rows=q.choices.map((c,k)=>{
+        const who=S.filter(p=>(picksOf(ansOf(r,p,i))||[]).includes(k));
+        return `<div class="qc${c.ok?' ok':''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}${q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</div><div class="who">${who.map(p=>nameChip(r,p)).join('')}</div></div>`;
+      }).join('');
+      return `<div class="qitem"><button class="qrow" aria-expanded="false"><span class="qn">第${i+1}問</span><span class="qt">${imgOf(q.pic)}<span>${q.q}</span><span class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</span></span><span class="qr${n?'':' zero'}">${isBuzz(m)?(n?'正解あり':'正解者なし'):`${n}<small>/${S.length}人正解</small>`}</span></button>
+        <div class="qmore">${rows}${q.exps?'':`<div>${q.explanation}</div>`}</div></div>`;
+    }).join('');
   }
 
   document.addEventListener('keydown',e=>{
     if(!room||room.render!==renderHost||e.repeat||/^(SELECT|INPUT|BUTTON)$/.test(e.target.tagName)&&e.key!=='ArrowRight'&&e.key!=='PageDown') return;
     if(e.target.tagName==='SELECT') return;
+    if(room.meta&&room.meta.phase==='end') return;  // 振り返りの途中で、キーで待機画面に戻ってしまわないように
     if([' ','ArrowRight','PageDown','Enter'].includes(e.key)){ const b=$('hNext'); e.preventDefault(); if(b&&!b.disabled) next(); }
   });
   window.addEventListener('resize',()=>{
@@ -937,11 +956,12 @@
   }
   function renderStudentEnd(r,box,head){
     const m=r.meta, f=(m.final||{})[r.me.pid];
-    const wrong=m.qs.map((id,i)=>({q:Q(id),i})).filter(x=>x.q&&!isRight(x.q,r.ans[x.i])&&(!isBuzz(m)||r.ans[x.i])&&x.i<=(m.idx|0));
+    // 出題した問題をすべて並べる。mk は自分の結果（早押しで答えていない問題は印なし）
+    const list=m.qs.slice(0,(m.idx|0)+1).map((id,i)=>{ const q=Q(id), a=r.ans[i]; return {q,i,a,ok:q&&isRight(q,a),mk:!a?(isBuzz(m)||isDead(m,r.me.pid)?'':'未回答'):isRight(q,a)?'○':'×'}; }).filter(x=>x.q);
     const score=m.qs.filter((id,i)=>isRight(Q(id),r.ans[i])).length;
     const k=teamOf(m,r.me.pid), ft=k==null?null:(m.finalT||{})['t'+k];
     if(setHTML(box,head+`${ft?`<div class="tcard t${k}">${ft[0]===1?'👑 優勝！ ':ft[0]+'位　'}${teamName(k)}　${ft[1]}</div>`:''}<div class="card" style="text-align:center"><div class="sq">${hasPts(m)?`${totOf(m,r.me.pid)}点（${score}問正解）`:`${m.qs.length}問中 ${score}問正解`}</div>${f?`<div class="wait"><div class="big">${f[0]}位</div>${f[2]?'<div>💥 ドボン</div>':''}</div>`:''}</div>
-      <div class="card"><h2>${wrong.length?'まちがえた問題':isBuzz(m)?'まちがえた問題はありません':'全問正解！ 🎉'}</h2>${wrong.map(x=>`<div class="rev"><b>第${x.i+1}問</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div><b>正解 ${rightHTML(x.q)}</b></div><div class="muted">${x.q.explanation}</div></div>`).join('')}</div>`)) scrollTo(0,0);
+      <div class="card"><h2>📖 問題の振り返り</h2>${list.map(x=>`<div class="rev"><b>第${x.i+1}問 <span class="${x.ok?'good':'bad'}">${x.mk}</span></b>${imgOf(x.q.pic)}<div>${x.q.q}</div>${x.a&&!x.ok&&!x.q.ox?`<div class="bad">あなたの答え ${x.q.choices.map((c,k)=>picksOf(x.a).includes(k)?NUM[k]+' '+imgOf(c.html):'').filter(Boolean).join('　')}</div>`:''}<div><b>正解 ${rightHTML(x.q)}</b></div><div class="muted">${x.q.explanation}</div></div>`).join('')}</div>`)) scrollTo(0,0);
   }
 
   /* ================= 起動 ================= */
