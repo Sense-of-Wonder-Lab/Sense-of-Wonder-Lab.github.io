@@ -247,6 +247,8 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 .buzzbtn:active{transform:translateY(5px);box-shadow:0 1px 0 #8e1b1b}
 .status.big{font-size:18px;background:var(--gold)}.status.big b{font-size:24px;margin-left:.3em}
 @media (max-width:760px){.buzzbar{font-size:1.4em;flex-wrap:wrap;white-space:normal}.sets .w2{grid-column:span 2}}
+.bigmark{position:fixed;inset:0;z-index:90;display:grid;place-items:center;pointer-events:none;color:#e53935;font-size:min(80vw,85vh);font-weight:900;line-height:1;text-shadow:0 0 .04em #fff;animation:bigmark 1.3s ease-out both}
+@keyframes bigmark{0%{transform:scale(.3);opacity:0}15%{transform:scale(1.08);opacity:1}25%{transform:none}70%{opacity:1}100%{opacity:0}}
 /* ---- チーム戦 ---- */
 .t0{--t:#d32f2f;--ti:#fff}.t1{--t:#1565c0;--ti:#fff}.t2{--t:#2e7d32;--ti:#fff}.t3{--t:#ffd54f;--ti:#3a3000}
 .teambar{flex:none;display:flex;gap:.5em;margin:.5em .6em 0;font-size:1.5em;font-weight:900}
@@ -281,6 +283,6 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 <script src="../shared/qrcode.js"></script>
 <script src="battle.js?v=6"></script>
 <script src="class_kyotsu.js?v=2"></script>
-<script src="class.js?v=10"></script>
+<script src="class.js?v=11"></script>
 </body>
 </html>
