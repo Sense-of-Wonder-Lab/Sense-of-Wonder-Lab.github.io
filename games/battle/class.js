@@ -8,7 +8,7 @@
    遊び方（meta.style）は3つ：
      ''     全員で解く。正解数で順位を決める
      speed  スピード：全員が答え、正解した人の中で早い順に SPEED_PTS の点が入る
-     buzz   早押し：最初に押した1人だけが答える。正解で1点、WIN 点を先に取れば勝ち。
+     buzz   早押し：最初に押した1人だけが答える。正解で1点、win 点を先に取れば勝ち。
             間違えたらその問題は休みで、次に押した人の番になる。正解発表のボタンはなく、正解した瞬間に○を出す。
             ミスが dobon 回になった人は、そのあとの問題に参加できない（ドボン）
    URL： class.html#1234 … 生徒として参加（QRコードの中身）
@@ -21,7 +21,7 @@
               qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数か得点,ドボンなら1]},
               pace(正解発表から次の問題までの秒・0は先生が進める), revAt(正解発表の時刻), hold(自動で進むのを止めている),
               review(全問解いてから最後に答え合わせ), rv(その答え合わせ中。idx は1問目に戻る),
-              style, dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
+              style, win(早押しの勝利得点), dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
               out:{pid:true}(この問題で間違えた人), turn:{pid,name,at}(いま答える人), last:{name,k:'ok'|'ng'|'late',at}}
              phase … lobby 待機 / ready 1問目の前のカウントダウン / ask 回答中 / closed 締切 / check 全問おわり / reveal 正解発表 / end 結果 / bye 解散
              status を 'wait' にしないので、対戦の「開設中のルーム」には出ない
@@ -48,8 +48,8 @@
   const DOBON_OPTS=[0,1,2,3,5];
   const BUZZ_WAIT=250;         // 最初の1人が届いてから、通信の遅れで後から届く人を待つ時間
   const BUZZ_PAUSE=900;        // 間違いのあと、次の人に回すまでの時間
-  const WIN=3;                 // 早押しは、先にこの数だけ正解した人（チーム戦はチームの合計）の勝ち（2026-12-28 先生）
-  const BUZZ_N=40;             // 早押しで用意する問題数。勝者が決まったところで終わる
+  const WIN=3, WIN_OPTS=[1,2,3,4,5,7,10,15,20];  // 早押しの勝利得点：先にこの数だけ正解した人（チーム戦はチームの合計）の勝ち
+  const BUZZ_N=[40,150];       // 早押しで用意する問題数の下限と上限。勝者が決まったところで終わる
   const ANSWER_MS=5000;        // 早押しで、押したあとに答えを選ぶ時間（2026-12-28 先生：一律5秒）
   const DEMO=/[?&]demo=1\b/.test(location.search);
   // 問題：対戦と同じ5分野（RB.questions）＋共通テストセット（class_kyotsu.js）
@@ -149,14 +149,15 @@
   const isDead=(m,p)=>isBuzz(m)&&m.dobon>0&&missOf(m,p)>=m.dobon;
   const canPress=(m,p)=>!isDead(m,p)&&!(m.out||{})[p];
   const plus=(o,p,n)=>Object.assign({},o,{[p]:((o||{})[p]||0)+n});
+  const winOf=m=>m.win||WIN;
   // 早押しの勝者 {pid} か {team}。まだなら null。生徒の画面でも使うので、外した人は meta.kick で除く
   function winner(m){
     if(!isBuzz(m)) return null;
     const sum={};
     for(const p in m.tot||{}){
       if((m.kick||{})[p]) continue;
-      if(!m.teams){ if(m.tot[p]>=WIN) return {pid:p}; continue; }
-      const k=teamOf(m,p); if(k!=null&&(sum[k]=(sum[k]||0)+m.tot[p])>=WIN) return {team:k};
+      if(!m.teams){ if(m.tot[p]>=winOf(m)) return {pid:p}; continue; }
+      const k=teamOf(m,p); if(k!=null&&(sum[k]=(sum[k]||0)+m.tot[p])>=winOf(m)) return {team:k};
     }
     return null;
   }
@@ -171,11 +172,11 @@
 
   /* ---------- チーム戦 ----------
      meta.teams チーム数（0・なしは個人戦）  meta.team {pid:0から}  meta.skill {pid:{s,n}} これまでの順位の良さ（1が1位・0が最下位の合計と回数）
-     チームの得点は全員の合計。人数がちがうときは、1人あたりの平均でくらべる */
-  const TEAMS=[['🔴','赤'],['🔵','青'],['🟢','緑'],['🟡','黄']];
-  const teamName=k=>TEAMS[k][0]+TEAMS[k][1]+'チーム';
+     チームの得点は、人数に関係なく、全員が取った点の合計（2026-12-28 先生）。色は class.html の .t0〜.t15 */
+  const TEAMS=['赤','青','緑','黄','紫','橙','桃','水色','茶','黄緑','紺','灰','えんじ','青緑','黒','白'];
+  const teamName=k=>TEAMS[k]+'チーム';
   const teamOf=(m,p)=>{ const k=m.teams?(m.team||{})[p]:null; return k>=0&&k<m.teams?k:null; };
-  const mark=(m,p)=>{ const k=teamOf(m,p); return k==null?'':TEAMS[k][0]; };
+  const mark=(m,p)=>{ const k=teamOf(m,p); return k==null?'':`<i class="tk t${k}"></i>`; };
   // 強い順に並べて、折り返しながら配る（1→2→3→3→2→1…）。記録のない人は真ん中とみなす
   function splitTeams(r,n){
     const sk=r.meta.skill||{}, v=p=>sk[p]&&sk[p].n?sk[p].s/sk[p].n:.5, rnd={}, team={};
@@ -206,15 +207,16 @@
       t.n++; t.sum+=secret(m)?0:hasPts(m)?totOf(m,p):scoreOf(r,p,done?i:i-1).score;
       if(rev) t.gain+=hasPts(m)?(m.got||{})[p]||0:isRight(q,ansOf(r,p,i))?1:0;
     });
-    const T=L.filter(t=>t.n), even=isBuzz(m)||new Set(T.map(t=>t.n)).size<2;
-    T.forEach(t=>{ t.val=even?t.sum:t.sum/t.n; t.text=even?t.sum+'点':'平均'+t.val.toFixed(1)+'点'; });
+    const T=L.filter(t=>t.n);
+    T.forEach(t=>{ t.val=t.sum; t.text=t.sum+'点'; });
     const S=T.slice().sort((a,b)=>b.val-a.val);
     S.forEach((t,j)=>{ t.rank=j&&S[j-1].val===t.val?S[j-1].rank:j+1; });
     return {list:T,order:S};
   }
+  const many=(el,n)=>{ el.style.setProperty('--n',Math.min(n,8)); el.classList.toggle('many',n>4); };  // 5チームからは小さくして並べる
   const teamBar=r=>{
     const {list}=teamScores(r), top=Math.max(...list.map(t=>t.val),0);
-    return list.map(t=>`<div class="team t${t.k}" style="--w:${top?Math.round(t.val/top*100):0}%"><b>${t.rank===1&&top?'👑':''}${TEAMS[t.k][1]}</b><span>${t.text}</span>${t.gain?`<em>+${t.gain}</em>`:''}</div>`).join('');
+    return list.map(t=>`<div class="team t${t.k}" style="--w:${top?Math.round(t.val/top*100):0}%"><b>${t.rank===1&&top?'👑':''}${TEAMS[t.k]}</b><span>${t.text}</span>${t.gain?`<em>+${t.gain}</em>`:''}</div>`).join('');
   };
 
   /* ================= 入口 ================= */
@@ -336,16 +338,18 @@
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    const pace=+$('sPace').value, style=$('sStyle').value, review=style==='buzz'?'':$('sReview').value, dobon=+$('sDobon').value;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon},style==='buzz'?{}:{review},KY.isKyotsu(genre)?{limitKy:limit,paceKy:pace,calc:$('sCalc').value}:{limit,pace}));
+    const pace=+$('sPace').value, style=$('sStyle').value, review=style==='buzz'?'':$('sReview').value, dobon=+$('sDobon').value, win=+$('sWin').value;
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon,win},style==='buzz'?{}:{review},KY.isKyotsu(genre)?{limitKy:limit,paceKy:pace,calc:$('sCalc').value}:{limit,pace}));
     let qs=QS.buildPool(genre);
-    if(style==='buzz'){ while(qs.length&&qs.length<BUZZ_N) qs=qs.concat(QS.buildPool(genre)); }  // 問題の少ない単元は、もう一周する
-    qs=qs.slice(0,style==='buzz'?BUZZ_N:n);
+    // 早押しは、必ず勝者が決まる数（人数かチーム数 ×（勝利得点−1）＋1）を目安に用意する
+    const sides=r.meta.teams||students(r).length, need=style==='buzz'?Math.min(BUZZ_N[1],Math.max(BUZZ_N[0],sides*(win-1)+1)):n;
+    if(style==='buzz'){ while(qs.length&&qs.length<need) qs=qs.concat(QS.buildPool(genre)); }  // 問題の少ない単元は、もう一周する
+    qs=qs.slice(0,need);
     const round=(r.meta.round|0)+1;
     const players={}; students(r).forEach(p=>players[p]=r.members[p].name);
     const team=fillTeams(r)||r.meta.team||null;
     qs.slice(0,2).forEach(id=>QS.preload(Q(id)));
-    step(Object.assign({phase:'ready',round,qs,idx:0,genre,limit,sentAt:serverNow(),startAt:serverNow()+READY_MS,final:null,finalT:null,team,style,dobon,pace,review,rv:null,tot:null,miss:null},CLEAR,
+    step(Object.assign({phase:'ready',round,qs,idx:0,genre,limit,sentAt:serverNow(),startAt:serverNow()+READY_MS,final:null,finalT:null,team,style,dobon,win,pace,review,rv:null,tot:null,miss:null},CLEAR,
       style==='buzz'?{view:'choices'}:{})).then(()=>{
       logRef(r,round).child('start').set({at:TS(),genre,players,mode:'class',style,team:r.meta.teams?team:null}).catch(logErr);
     });
@@ -503,7 +507,7 @@
     renderGame(r);
   }
   const ruleText=m=>isBuzz(m)
-    ? `🔔 早押し：わかったらボタンを押す。${WIN}問先取で勝ち${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
+    ? `🔔 早押し：わかったらボタンを押す。${winOf(m)}問先取で勝ち${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
     : '⚡ スピード：早く正解した人から 15・12・10・9・8…点（選び直しなし）';
   function renderCheck(r){
     const m=r.meta;
@@ -517,7 +521,7 @@
   function renderLobby(r){
     const mon=$('mon'), url=location.origin+location.pathname+'#'+r.code;
     if(mount(r,'lobby')){
-      const set=Object.assign({field:'ino',genre:'',n:10,pace:PACE,paceKy:KY_PACE,limit:30,limitKy:KY_LIMIT,calc:'',style:'',dobon:3,review:''},load(SET_KEY,{}));
+      const set=Object.assign({field:'ino',genre:'',n:10,pace:PACE,paceKy:KY_PACE,limit:30,limitKy:KY_LIMIT,calc:'',style:'',dobon:3,win:WIN,review:''},load(SET_KEY,{}));
       const qr=qrcode(0,'M'); qr.addData(url); qr.make();
       const opt=(v,cur,label)=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`;
       mon.innerHTML=`<div class="lobby">
@@ -531,7 +535,8 @@
             <div class="panelbox">
               <div class="sets">
                 <label class="w2">遊び方<select id="sStyle">${STYLES.map(([v,l])=>opt(v,set.style,l)).join('')}</select></label>
-                <label>チーム戦<select id="sTeams">${[0,2,3,4].map(n=>opt(n,r.meta.teams||0,n?n+'チーム':'なし')).join('')}</select></label>
+                <label>チーム戦<select id="sTeams">${Array.from({length:16},(_,k)=>k?k+1:0).map(n=>opt(n,r.meta.teams||0,n?n+'チーム':'なし')).join('')}</select></label>
+                <label id="lWin">勝利得点<select id="sWin">${WIN_OPTS.map(n=>opt(n,set.win,n+'点先取')).join('')}</select></label>
                 <label id="lDobon">ドボン<select id="sDobon">${DOBON_OPTS.map(n=>opt(n,set.dobon,n?'ミス'+n+'回':'なし')).join('')}</select></label>
                 <label>分野<select id="sField">${QS.fieldList().map(f=>opt(f.key,set.field,f.label)).join('')}</select></label>
                 <label>範囲<select id="sScope"></select></label>
@@ -554,17 +559,23 @@
       // 共通テストセットは記述が長いので、制限時間と次へ進む秒数を別に覚えておく
       const field=()=>{ scopes(); const ky=KY.isKyotsu($('sField').value); $('sLimit').value=ky?set.limitKy:set.limit; $('sPace').value=ky?set.paceKy:set.pace; };
       $('sField').onchange=field; $('sCalc').onchange=scopes; field();
-      r.kicking=false;
+      r.kicking=false; r.picked=null;
       $('sTeams').onchange=()=>{ const n=+$('sTeams').value; r.ref.child('meta').update({teams:n,team:n?splitTeams(r,n):null}).catch(()=>toast('変えられませんでした')); };
       $('hSplit').onclick=()=>r.ref.child('meta/team').set(splitTeams(r,r.meta.teams)).catch(()=>toast('分けられませんでした'));
-      $('hKick').onclick=()=>{ r.kicking=!r.kicking; $('hKick').setAttribute('aria-pressed',r.kicking); renderHost(); };
-      const styles=()=>{ const b=$('sStyle').value==='buzz'; $('lDobon').hidden=!b; $('lReview').hidden=b; $('lN').hidden=b; };
+      $('hKick').onclick=()=>{ r.kicking=!r.kicking; r.picked=null; $('hKick').setAttribute('aria-pressed',r.kicking); renderHost(); };
+      const styles=()=>{ const b=$('sStyle').value==='buzz'; $('lDobon').hidden=$('lWin').hidden=!b; $('lReview').hidden=b; $('lN').hidden=b; };
       $('sStyle').onchange=styles; styles();
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('hBye').onclick=()=>{ if(confirm('ルームを閉じます。生徒の画面も終了します。よろしいですか？')) r.ref.child('meta').update({phase:'bye',created:0}).catch(()=>toast('閉じられませんでした')); };
       $('hMems').onclick=e=>{
-        const b=e.target.closest('[data-pid]'); if(!b) return;
+        const b=e.target.closest('[data-pid]'), col=e.target.closest('[data-team]');
+        if(r.picked&&col&&(!b||b.dataset.pid!==r.picked)){  // 選んだ名前を、押したチームへ移す
+          const p=r.picked; r.picked=null; renderHost();
+          r.ref.child('meta/team/'+p).set(+col.dataset.team).catch(()=>toast('変えられませんでした')); return;
+        }
+        if(!b) return;
         const p=b.dataset.pid, n=r.meta.teams;
+        if(n>2&&!r.kicking){ r.picked=r.picked===p?null:p; renderHost(); return; }
         if(n&&!r.kicking){ r.ref.child('meta/team/'+p).set(((teamOf(r.meta,p)||0)+1)%n).catch(()=>toast('変えられませんでした')); return; }
         if(confirm('「'+b.textContent+'」さんをルームから外しますか？')) r.ref.child('meta/kick/'+b.dataset.pid).set(true).catch(()=>toast('外せませんでした'));
       };
@@ -575,10 +586,10 @@
     const n=r.meta.teams||0, kick=!n||r.kicking;
     $('hTeamCtl').hidden=!n; $('sTeams').value=n;
     $('hKick').textContent=r.kicking?'外すのをやめる':'生徒を外す';
-    const chip=p=>`<button class="chip${colorOf(r.members,p)}${r.conn[p]===true?'':' off'}" data-pid="${esc(p)}" title="${kick?'押すとルームから外せます':'押すと次のチームに移ります'}">${esc(r.members[p].name)}</button>`;
-    $('hMems').classList.toggle('teams',!!n);
+    const chip=p=>`<button class="chip${colorOf(r.members,p)}${r.conn[p]===true?'':' off'}${r.picked===p?' picked':''}" data-pid="${esc(p)}" title="${kick?'押すとルームから外せます':'押すとチームを移せます'}">${esc(r.members[p].name)}</button>`;
+    $('hMems').classList.toggle('teams',!!n); $('hMems').classList.toggle('many',n>4);
     setHTML($('hMems'),!S.length?'<span class="muted">生徒の参加を待っています</span>'
-      :n?[...Array(n)].map((_,k)=>{ const T=S.filter(p=>teamOf(r.meta,p)===k); return `<div class="tcol t${k}"><b>${teamName(k)}　${T.length}人</b><div>${T.map(chip).join('')}</div></div>`; }).join('')+`<div class="muted tnote">${r.kicking?'外す生徒の名前を押してください':'名前を押すと、次のチームに移ります。分け直すときは、これまでの順位を使います'}</div>`
+      :n?[...Array(n)].map((_,k)=>{ const T=S.filter(p=>teamOf(r.meta,p)===k); return `<div class="tcol t${k}" data-team="${k}"><b>${teamName(k)}　${T.length}人</b><div>${T.map(chip).join('')}</div></div>`; }).join('')+`<div class="muted tnote">${r.kicking?'外す生徒の名前を押してください':r.picked?'移す先のチームを押してください':(n>2?'名前を押してから、移す先のチームを押すと移せます。':'名前を押すと、もう一方のチームに移ります。')+'分け直すときは、これまでの順位を使います'}</div>`
       :S.map(chip).join(''));
   }
   function full(){
@@ -612,15 +623,15 @@
     }
     // チーム戦では、同じチームの人を並べる
     const S=m.teams?students(r).sort((a,b)=>teamOf(m,a)-teamOf(m,b)):students(r), i=m.idx, done=S.filter(p=>ansOf(r,p,i)).length;
-    $('hNo').textContent=(m.rv?'答え合わせ　':'')+`第${i+1}問`+(isBuzz(m)?`　${WIN}問先取`:` / ${m.qs.length}`);
+    $('hNo').textContent=(m.rv?'答え合わせ　':'')+`第${i+1}問`+(isBuzz(m)?`　${winOf(m)}問先取`:` / ${m.qs.length}`);
     $('hTag').textContent=q.genre;
     $('hNext').textContent=m.phase==='ask'?(secret(m)?(hasNext(r)?'次の問題へ':'回答を終える'):'締め切る'):m.phase==='closed'?'正解発表':nextText(r,m);
     $('hHold').hidden=!(m.pace&&m.phase==='reveal');
     $('hHold').textContent=m.hold?'▶ 自動で進む':'⏸ 止めて解説';
+    if(m.teams){ many($('hTeam'),teamScores(r).list.length); setHTML($('hTeam'),teamBar(r)); }  // 問題文を枠に合わせる前に、帯の高さを決めておく
     drawTime($('hTime'),m);
     const stmts=q.long&&!q.combo&&view==='grid'?q.choices.map((c,k)=>`<div class="st${m.phase==='reveal'&&c.ok?' ok':''}"><b>${NUM[k]}</b><span>${c.html}</span></div>`).join(''):'';
     if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${stmts}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
-    if(m.teams) setHTML($('hTeam'),teamBar(r));
     if(isBuzz(m)) renderBuzz(r,S);
     const right=S.filter(p=>isRight(q,ansOf(r,p,i))).length;
     const side=$('hSide');
@@ -645,7 +656,7 @@
     const m=r.meta, L=m.last, Qu=queue(r), chip=x=>`<span class="chip${colorOf(r.members,x.pid)}">${mark(m,x.pid)}${esc(x.name)}</span>`;
     const W=winner(m); let cls='', html;
     if(m.turn){ cls='turn'; html=`🔔 ${chip(m.turn)} <span>さん、答えをどうぞ！</span><b class="sec" id="hTurn"></b>`; }
-    else if(L&&L.k==='ok'){ cls='ok'; html=`<b>○ 正解！</b> ${chip(L)} ${W?`<b>🎉 ${W.team==null?'':teamName(W.team)+'、'}${WIN}問先取で勝利！</b>`:'<span>+1点</span>'}`; bigMark(r); }
+    else if(L&&L.k==='ok'){ cls='ok'; html=`<b>○ 正解！</b> ${chip(L)} ${W?`<b>🎉 ${W.team==null?'':teamName(W.team)+'、'}${winOf(m)}問先取で勝利！</b>`:'<span>+1点</span>'}`; bigMark(r); }
     else if(L){ cls='ng'; html=`<b>${L.k==='late'?'時間切れ':'× ちがいます'}</b> ${chip(L)}${isDead(m,L.pid)?'<b>💥 ドボン！</b>':''}`; }
     else html=`<span>${m.phase==='ask'?'わかった人は「早押し」ボタン！':'この問題は、ここまで'}</span>`;
     if(m.phase==='ask'&&Qu.length) html+=`<span class="qu">次 ${Qu.slice(0,5).map(p=>nameChip(r,p)).join('')}${Qu.length>5?' ほか'+(Qu.length-5)+'人':''}</span>`;
@@ -748,7 +759,8 @@
         <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
     }
-    if(m.teams) setHTML($('hTeam'),teamScores(r).order.map(t=>`<div class="team t${t.k}${t.rank===1?' win':''}"><b>${t.rank===1?'👑 ':t.rank+'位 '}${TEAMS[t.k][1]}チーム</b><span>${t.text}</span></div>`).join(''));
+    if(m.teams) many($('hTeam'),teamScores(r).order.length);
+    if(m.teams) setHTML($('hTeam'),teamScores(r).order.map(t=>`<div class="team t${t.k}${t.rank===1?' win':''}"><b>${t.rank===1?'👑 ':t.rank+'位 '}${TEAMS[t.k]}チーム</b><span>${t.text}</span></div>`).join(''));
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
     setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${mark(m,x.pid)}${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${isBuzz(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
     const S=students(r);
