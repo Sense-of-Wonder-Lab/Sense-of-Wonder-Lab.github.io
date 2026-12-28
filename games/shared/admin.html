@@ -1019,8 +1019,8 @@ const FIELD_LABEL = {aro:'芳香族', ali:'脂肪族', ino:'無機', pol:'高分
   kyo:'共通テスト', kyo_ino:'共通テスト 無機', kyo_ali:'共通テスト 脂肪族', kyo_aro:'共通テスト 芳香族', kyo_pol:'共通テスト 高分子'};  // kyo は授業モードの共通テストセット
 const BASIC_SCOPE = {all:'化学基礎＋α', bunkei:'化学基礎（文系）', chemBasicsOnly:'化学基礎ALL'};
 function roomGenreLabel(g){
-  const m = /^F:(\w+)(?::(\d+))?$/.exec(g||'');
-  if(m) return (FIELD_LABEL[m[1]]||m[1]) + (m[2]==null ? '・全範囲' : '・単元'+(+m[2]+1));
+  const m = /^F:(\w+)(?::(\d+))?(?:\/(calc|nocalc))?$/.exec(g||'');  // /calc・/nocalc は授業モードの計算あり・なし
+  if(m) return (FIELD_LABEL[m[1]]||m[1]) + (m[2]==null ? '・全範囲' : '・単元'+(+m[2]+1)) + (m[3] ? (m[3]==='calc' ? '・計算あり' : '・計算なし') : '');
   return BASIC_SCOPE[g] || ('化学基礎・'+(g||'-'));
 }
 let roomsRef = null, roomsTimer = null, roomsData = {};
