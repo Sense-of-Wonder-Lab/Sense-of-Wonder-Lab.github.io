@@ -517,7 +517,7 @@
   }
   const ruleText=m=>isBuzz(m)
     ? `🔔 早押し：わかったら選択肢を押す（1問に1回）。最初の正解者が1点、${winOf(m)}点先取で勝ち${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
-    : isSum(m)?`👥 正解した人の数が、チームの得点${m.dobon?`。ミス（時間切れも）${m.dobon}回でドボン、得点は没収`:''}`
+    : isSum(m)?`👥 正解した人の数が、チームの得点。${m.limit?'制限時間':'締切'}まで選び直せる${m.dobon?`。ミス（時間切れも）${m.dobon}回でドボン、得点は没収`:''}`
     : '⚡ スピード：早く正解した人から 15・12・10・9・8…点（選び直しなし）';
   function renderCheck(r){
     const m=r.meta;
@@ -901,8 +901,13 @@
     }else if(isDead(m,my)) foot='<div class="status">💥 ドボン！ ここからはチームを応援してね</div>';
     else if(!open&&sent&&inTime(m)) foot='<div class="status">送りました！ みんなの回答を待っています</div>';
     else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
-    else foot=(q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:'')
-      +(sent?'<div class="status">送りました。締切までは変えられます</div>':`<div class="muted" style="text-align:center">${q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね'}</div>`);
+    else{
+      // 選び直せることが分かるように、選択肢が長くても見える画面の下に出す（スピードは、答えたらここには来ない）
+      const until=m.limit?'制限時間':'締切', again=m.style!=='speed';
+      const text=!sent?(q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね')+(again?`（${until}まで選び直せます）`:'')
+        :q.multi&&!same?'まだ変わっていません。「この答えに変える」を押してね':`送りました！ ${until}まで、${q.multi?'選び直せます':'別の選択肢を押すと変えられます'}`;
+      foot=`<div class="bfoot">${q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:''}<div class="${sent?'status':'muted'}">${text}</div></div>`;
+    }
     const changed=setHTML(box,head+`<div class="time" id="sTime"><i></i></div><div class="sq">${imgOf(q.pic)}<div>${q.q}</div></div>
       <div class="schoices${q.ci?' imgs':''}${q.ox?' ox':''}${q.combo?' combo':''}">${choices}</div>${foot}`);
     drawTime($('sTime'),m);
