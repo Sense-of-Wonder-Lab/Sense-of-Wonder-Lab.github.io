@@ -18,14 +18,14 @@
    Firebase は対戦と同じ mpRooms/{code} を使う。ルールは battle.js 冒頭。
    ルームを作れるのは管理者だけ（画面では RB.isAdmin()、サーバーでは 2026-12-27 のルールで防ぐ）。
      meta    {mode:'class', status:'class', host(uid), hostName, genre, created, log, round, phase, view,
-              qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数か得点,ドボンなら1]},
+              qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:外した時刻}, final:{pid:[順位,正解数か得点,ドボンなら1]},
               pace(正解発表から次の問題までの秒・0は先生が進める), revAt(正解発表の時刻), hold(自動で進むのを止めている),
               review(全問解いてから最後に答え合わせ), rv(その答え合わせ中。idx は1問目に戻る),
               style, win(早押しの勝利得点), dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
               out:{pid:true}(この問題で間違えた人), turn:{pid,name,at}(いま答える人), last:{name,k:'ok'|'ng'|'late',at}}
              phase … lobby 待機 / ready 1問目の前のカウントダウン / ask 回答中 / closed 締切 / check 全問おわり / reveal 正解発表 / end 結果 / bye 解散
              status を 'wait' にしないので、対戦の「開設中のルーム」には出ない
-     members/{pid} {name, joined}   conn/{pid} true か 切断時刻
+     members/{pid} {name, joined, back(最後に参加を押した時刻。外したあとなら先生の画面が kick を消し、部屋に戻れる)}   conn/{pid} true か 切断時刻
      buzz_{round}/{pid}/{idx} 早押しボタンを押した時刻
      ans_{round}/{pid}/{idx} {c:選んだ番号を並べた文字列（例 "02"）, t:出題からのms}
    記録は対戦と同じ mpLog（管理画面の「対戦記録」に出る）。a/{i} に選んだ選択肢 c も残す */
@@ -294,7 +294,7 @@
     Object.assign(r,{members:{},conn:{},ans:{},buzz:{},ansRound:null,ansOff:null,pressed:0,closing:false,render:renderHost});
     history.replaceState(null,'',location.pathname+location.search+'#host-'+code);
     app.innerHTML='<div class="mon" id="mon"></div>';
-    listen(r,r.ref.child('members'),s=>{ r.members=s.val()||{}; renderHost(); });
+    listen(r,r.ref.child('members'),s=>{ r.members=s.val()||{}; readmit(r); renderHost(); });
     listen(r,r.ref.child('conn'),s=>{ r.conn=s.val()||{}; renderHost(); });
     listen(r,r.ref.child('meta'),s=>{
       const meta=s.val();
@@ -307,6 +307,7 @@
         r.ansRound=meta.round; r.ans={}; r.buzz={};
         r.ansOff=watchRound(r,'',renderHost);
       }
+      readmit(r);
       if(meta.phase==='ask'||meta.phase==='reveal') preload(r,(meta.idx|0)+1);
       renderHost();
     });
@@ -314,6 +315,13 @@
     r.tick=setInterval(hostTick,100);
   }
   // 参加順の生徒（外した人は除く）
+  function readmit(r){
+    const kick=(r.meta&&r.meta.kick)||{};
+    for(const p in kick){
+      const back=(r.members[p]||{}).back||0, at=kick[p]===true?0:kick[p];
+      if(back>at) r.ref.child('meta/kick/'+p).remove().catch(logErr);
+    }
+  }
   const byJoin=mem=>Object.keys(mem).sort((a,b)=>(mem[a].joined||0)-(mem[b].joined||0)||a.localeCompare(b));
   function students(r){
     const kick=r.meta.kick||{};
@@ -577,7 +585,10 @@
         const p=b.dataset.pid, n=r.meta.teams;
         if(n>2&&!r.kicking){ r.picked=r.picked===p?null:p; renderHost(); return; }
         if(n&&!r.kicking){ r.ref.child('meta/team/'+p).set(((teamOf(r.meta,p)||0)+1)%n).catch(()=>toast('変えられませんでした')); return; }
-        if(confirm('「'+b.textContent+'」さんをルームから外しますか？')) r.ref.child('meta/kick/'+b.dataset.pid).set(true).catch(()=>toast('外せませんでした'));
+        if(confirm('「'+b.textContent+'」さんをルームから外しますか？\n（本人がもう一度「参加する」を押すと戻れます）')){
+          r.kicking=false; $('hKick').setAttribute('aria-pressed',false);  // 1人外したら、ふつうの操作に戻す
+          r.ref.child('meta/kick/'+p).set(TS()).catch(()=>toast('外せませんでした')); renderHost();
+        }
       };
     }
     const S=students(r);
@@ -782,16 +793,15 @@
   /* ================= 生徒 ================= */
   async function join(code,name){
     const m=me(), meta=await readMeta(code);
-    if(meta.kick&&meta.kick[m.pid]) throw new Error('この授業には参加できません。先生に聞いてね');
     const mem=(await getDb().ref(ROOT+'/'+code+'/members').once('value')).val()||{};
     if(!mem[m.pid]&&Object.keys(mem).length>=MAX_STUDENTS) throw new Error('満員です（最大'+MAX_STUDENTS+'人）');
     const res=await QS.loadAll(), bad=res.find(x=>x.status==='rejected');
     if(bad) throw bad.reason;
     closeRoom();
     const r=room=newRoom(code);
-    Object.assign(r,{me:m,name,ans:{},buzz:{},ansRound:null,sel:[],selKey:'',render:renderStudent});
+    Object.assign(r,{me:m,name,ans:{},buzz:{},ansRound:null,sel:[],selKey:'',render:renderStudent,wasKicked:(meta.kick||{})[m.pid]||null});
     history.replaceState(null,'',location.pathname+location.search+'#'+code);
-    await r.ref.child('members/'+m.pid).set({name,joined:(mem[m.pid]&&mem[m.pid].joined)||serverNow()});
+    await r.ref.child('members/'+m.pid).set({name,joined:(mem[m.pid]&&mem[m.pid].joined)||serverNow(),back:TS()});
     if(room!==r) return;
     app.innerHTML='<div class="page" id="stu"></div>';
     const connRef=r.ref.child('conn/'+m.pid);
@@ -804,7 +814,11 @@
       r.stage=stage;
       if(live&&meta.phase==='ready'){ r.sync=null; syncTo(r,meta.sentAt); }
       if(live&&meta.phase==='ask') syncTo(r,meta.startAt);
-      if(meta.kick&&meta.kick[m.pid]){ connRef.onDisconnect().cancel(); connRef.set(TS()); home('','ルームから外れました'); return; }
+      const kicked=(meta.kick||{})[m.pid];
+      if(kicked&&kicked===r.wasKicked){  // 入り直したところ。先生の画面が印を消すのを待つ
+        setHTML($('stu'),'<div class="wait"><div class="big">ルームに戻っています…</div></div>'); return;
+      }
+      if(kicked){ connRef.onDisconnect().cancel(); connRef.set(TS()); home(code,'ルームから外れました。「参加する」を押すと戻れます'); return; }
       r.meta=meta;
       if(meta.round&&r.ansRound!==meta.round){
         if(r.ansOff) r.ansOff();
