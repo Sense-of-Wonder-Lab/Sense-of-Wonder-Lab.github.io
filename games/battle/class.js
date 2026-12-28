@@ -46,6 +46,17 @@
   const save=(k,v)=>{ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} };
   // 中身が同じなら書き換えない（回答が届くたびに画面全体がちらつかないように）
   function setHTML(el,html){ if(el&&el._html!==html){ el._html=html; el.innerHTML=html; return true; } return false; }
+  /* ダークモードの切り替え（各クエストと同じ swTheme に保存）。画面は作り直さず色だけ変わる */
+  const themeBtn=cls=>`<button type="button" class="btn quiet themebtn ${cls||''}" data-themebtn><span class="l">🌙 ダーク</span><span class="d">☀️ ライト</span></button>`;
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('button'); if(!b) return;
+    if('themebtn' in b.dataset){
+      const next=document.documentElement.getAttribute('data-theme')==='navy'?'default':'navy';
+      try{ localStorage.setItem('swTheme',next); }catch(err){}
+      document.documentElement.setAttribute('data-theme',next);
+    }
+    if(e.detail&&b.closest('.ctrl')) b.blur();  // 押したボタンに焦点が残ると、スペースキーで次へ進めない
+  });
   let toastTimer=null;
   function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),2600); }
 
@@ -96,7 +107,7 @@
     if(location.hash) history.replaceState(null,'',location.pathname+location.search);
     const m=me(), names=load(NAME_KEY,{});
     app.innerHTML=`<div class="page">
-      <a class="back" href="index.html">← オンライン対戦へ</a>
+      <div class="shead"><a class="back nm" href="index.html">← オンライン対戦へ</a>${themeBtn('mini')}</div>
       <h1>🏫 授業モード</h1>
       <form class="card" id="joinForm">
         <h2>生徒として参加する</h2>
@@ -186,10 +197,14 @@
     r.tick=setInterval(hostTick,100);
   }
   // 参加順の生徒（外した人は除く）
+  const byJoin=mem=>Object.keys(mem).sort((a,b)=>(mem[a].joined||0)-(mem[b].joined||0)||a.localeCompare(b));
   function students(r){
     const kick=r.meta.kick||{};
-    return Object.keys(r.members).filter(p=>!kick[p]).sort((a,b)=>(r.members[a].joined||0)-(r.members[b].joined||0)||a.localeCompare(b));
+    return byJoin(r.members).filter(p=>!kick[p]);
   }
+  // 名前の色：参加順に16色（class.html の .c0〜.c15）。17人目からは同じ色で札の形を変える（.s1・.s2）。
+  // 外した人も数に入れるので、途中で人が減っても色は変わらない
+  function colorOf(mem,pid){ const k=byJoin(mem).indexOf(pid); return k<0?'':` c${k%16} s${(k/16|0)%3}`; }
   const ansOf=(r,pid,i)=>{ const a=r.ans[pid]; return (a&&a[i])||null; };
   // 今の段階から次へ。ほかの端末（先生のスマホなど）が先に進めていたら何もしない
   function step(changes){
@@ -303,7 +318,7 @@
             </div>
           </div></div>
         <div class="ctrl"><button class="btn main" id="hNext">スタート</button><span class="muted">スペースキーか → キーでも進められます</span><span class="sp"></span>
-          <button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hBye">ルームを閉じる</button></div>`;
+          ${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hBye">ルームを閉じる</button></div>`;
       const scopes=()=>{
         const o=QS.scopeOptions($('sField').value);
         $('sScope').innerHTML=o.length?o.map(x=>opt(x.value,set.genre,x.label)).join(''):'<option value="">読み込めませんでした</option>';
@@ -321,7 +336,7 @@
     const S=students(r);
     $('hCount').textContent=`参加者 ${S.length}人`;
     $('hNext').disabled=!S.length;
-    setHTML($('hMems'),S.map(p=>`<button class="chip${r.conn[p]===true?'':' off'}" data-pid="${esc(p)}" title="押すとルームから外せます">${esc(r.members[p].name)}</button>`).join('')||'<span class="muted">生徒の参加を待っています</span>');
+    setHTML($('hMems'),S.map(p=>`<button class="chip${colorOf(r.members,p)}${r.conn[p]===true?'':' off'}" data-pid="${esc(p)}" title="押すとルームから外せます">${esc(r.members[p].name)}</button>`).join('')||'<span class="muted">生徒の参加を待っています</span>');
   }
   function full(){
     if(document.fullscreenElement) document.exitFullscreen();
@@ -343,7 +358,7 @@
           : `<div class="left">${qa}</div><div class="rows" id="hRows"></div>`}</div>
         <div class="ctrl"><button class="btn main" id="hNext"></button>
           <div class="seg"><button data-v="grid" class="${view==='grid'?'on':''}">一斉に○×</button><button data-v="choices" class="${view==='choices'?'on':''}">選択肢と名前</button></div>
-          <span class="sp"></span><button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hStop">途中で終わる</button></div>`;
+          <span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hStop">途中で終わる</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('mon').querySelectorAll('.seg button').forEach(b=>b.onclick=()=>r.ref.child('meta/view').set(b.dataset.v));
       $('hStop').onclick=()=>{ if(confirm('途中で終わって、待機画面に戻りますか？')) r.ref.child('meta').update({phase:'lobby'}); };
@@ -415,7 +430,7 @@
   /* ---------- 画面2：選択肢と、選んだ人の名前 ---------- */
   function renderRows(r,q,S){
     const m=r.meta, i=m.idx, show=m.phase!=='ask', rev=m.phase==='reveal';
-    const chip=p=>`<span class="chip">${esc(r.members[p].name)}</span>`;
+    const chip=p=>`<span class="chip${colorOf(r.members,p)}">${esc(r.members[p].name)}</span>`;
     let html=q.choices.map((c,k)=>{
       const who=show?S.filter(p=>{ const x=picksOf(ansOf(r,p,i)); return x&&x.includes(k); }):[];
       return `<div class="row${show?'':' wide'}${rev?(c.ok?' ok':' dim'):''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</div>`
@@ -442,7 +457,7 @@
       $('mon').innerHTML=`<div class="top"><span class="no">結果発表</span><span class="tag">${esc(QS.scopeLabel(m.genre))}</span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="final"><div class="panelbox"><h2>🏆 ランキング</h2><div class="scroll" id="hRank"></div></div>
         <div class="panelbox"><h2>まちがいが多かった問題</h2><div class="scroll" id="hHard"></div></div></div>
-        <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span><button class="btn quiet fs" id="hFull">全画面</button></div>`;
+        <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
     }
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
@@ -488,6 +503,8 @@
       if(meta.round&&r.ansRound!==meta.round){
         if(r.ansOff) r.ansOff();
         r.ansRound=meta.round; r.ans={}; r.logged=false;
+        // 前の画面と同じ色を自分の名前にも付ける
+        r.ref.child('members').once('value').then(x=>{ r.color=colorOf(x.val()||{},m.pid); if(room===r) renderStudent(); }).catch(()=>{});
         const ref=r.ref.child('ans_'+meta.round+'/'+m.pid);
         const cb=s2=>{ r.ans=s2.val()||{}; renderStudent(); };
         r.ansOff=()=>ref.off('value',cb);
@@ -519,10 +536,11 @@
   }
   function renderStudent(){
     const r=room, m=r&&r.meta, box=$('stu'); if(!m||!box) return;
+    r.open=canAnswer(m);  // 今の表示の状態。端末の時計が遅れていて出題前と判断したときも、時間になれば tick が描き直す
     const i=m.idx|0, inGame=['ask','closed','reveal'].includes(m.phase);
     const upto=m.phase==='reveal'?i+1:i;
     const got=inGame?m.qs.slice(0,upto).filter((id,k)=>isRight(Q(id),r.ans[k])).length:0;
-    const head=`<div class="shead"><span class="nm">${esc(r.name)}</span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span><span>${got}問正解</span>`:`<span>コード ${esc(r.code)}</span>`}</div>`;
+    const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span><span>${got}問正解</span>`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
     if(m.phase==='lobby'){ setHTML(box,head+`<div class="wait"><div class="big">参加できました！</div><div>前の画面を見て、始まるのを待ってね</div></div>`); return; }
     if(m.phase==='end'){ renderStudentEnd(r,box,head); return; }
     if(m.phase==='ask'&&serverNow()<m.startAt){ setHTML(box,head+'<div class="wait"><div>まもなくスタート</div><div class="num" id="sReady"></div></div>'); return; }
