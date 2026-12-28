@@ -192,9 +192,22 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 .rank{display:flex;align-items:center;gap:.8em;font-weight:800;font-size:1.25em;padding:.25em .6em;border-radius:10px}
 .rank .p{width:2.6em}.rank .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rank.t{background:var(--gold);font-size:1.7em}
-.hard{border-top:1px solid var(--line);padding-top:.7em;font-size:1.1em}
-.hard .qimg{height:12vh}.hard .cimg{height:9vh;display:inline-block;vertical-align:middle}
-.hard .right{color:var(--ok);font-weight:800}
+.final.wide{grid-template-columns:1fr}.final.wide>:first-child{display:none}
+.lhead{display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap}
+.qitem{border-top:1px solid var(--line)}
+.qrow{display:flex;align-items:flex-start;gap:.7em;width:100%;padding:.7em .3em;border:0;background:none;color:inherit;font:inherit;font-size:1.1em;text-align:left;cursor:pointer}
+.qrow:hover{background:var(--main-soft)}
+.qrow .qn{flex:none;width:3.8em;font-weight:800;color:var(--main)}.qrow .qn::before{content:'▸ '}.qitem.open .qn::before{content:'▾ '}
+.qrow .qt{flex:1;min-width:0;display:flex;flex-direction:column;gap:.25em}
+.qrow .right{color:var(--ok);font-weight:800}
+.qrow .qr{flex:none;font-weight:800}.qrow .qr.zero{color:var(--ng)}
+.qitem .qimg{height:12vh;align-self:flex-start}.qitem .cimg{height:8vh;display:inline-block;vertical-align:middle}
+.qmore{display:none;flex-direction:column;gap:.4em;padding:0 .3em 1em 4.9em;font-size:1.05em}.qitem.open .qmore{display:flex}
+.qc{display:flex;align-items:center;gap:.6em;padding:.35em .6em;border:2px solid var(--line);border-radius:10px}
+.qc.ok{border-color:var(--ok);background:var(--ok-soft)}.qc>.txt{flex:1;min-width:0}
+.qc>.who{display:flex;flex-wrap:wrap;gap:.3em;max-width:50%;justify-content:flex-end}
+.final.wide .qrow{font-size:1.5em}.final.wide .qmore{font-size:1.4em}
+.rev .good{color:var(--ok)}.rev .bad{color:var(--ng)}
 .scroll{overflow:auto;min-height:0}
 @media (prefers-reduced-motion:reduce){.cell.ok,.cell.ng{animation:none}}
 /* 先生がスマホで操作するとき */
@@ -289,6 +302,6 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 <script src="../shared/qrcode.js"></script>
 <script src="battle.js?v=6"></script>
 <script src="class_kyotsu.js?v=2"></script>
-<script src="class.js?v=16"></script>
+<script src="class.js?v=17"></script>
 </body>
 </html>
