@@ -250,12 +250,22 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 .bigmark{position:fixed;inset:0;z-index:90;display:grid;place-items:center;pointer-events:none;color:#e53935;font-size:min(80vw,85vh);font-weight:900;line-height:1;text-shadow:0 0 .04em #fff;animation:bigmark 1.3s ease-out both}
 @keyframes bigmark{0%{transform:scale(.3);opacity:0}15%{transform:scale(1.08);opacity:1}25%{transform:none}70%{opacity:1}100%{opacity:0}}
 /* ---- チーム戦 ---- */
-.t0{--t:#d32f2f;--ti:#fff}.t1{--t:#1565c0;--ti:#fff}.t2{--t:#2e7d32;--ti:#fff}.t3{--t:#ffd54f;--ti:#3a3000}
+.t0{--t:#d32f2f;--ti:#fff}.t1{--t:#1e6fe0;--ti:#fff}.t2{--t:#2e8b36;--ti:#fff}.t3{--t:#ffd93b;--ti:#3a3000}
+.t4{--t:#7b3fc4;--ti:#fff}.t5{--t:#ff9430;--ti:#3d1f00}.t6{--t:#ff9ecb;--ti:#4a0f2c}.t7{--t:#7fd6ff;--ti:#07303f}
+.t8{--t:#7a4a1e;--ti:#fff}.t9{--t:#b6e34b;--ti:#26340a}.t10{--t:#1c2f6b;--ti:#fff}.t11{--t:#8a949c;--ti:#101416}
+.t12{--t:#7d1535;--ti:#fff}.t13{--t:#00897b;--ti:#fff}.t14{--t:#1b1b1b;--ti:#fff}.t15{--t:#fff;--ti:#222}
+.tk{display:inline-block;width:.8em;height:.8em;margin:0 .3em 0 .2em;border-radius:50%;background:var(--t);box-shadow:0 0 0 .1em #fff,0 0 0 .17em rgba(0,0,0,.45);vertical-align:-.05em}
 .teambar{flex:none;display:flex;gap:.5em;margin:.5em .6em 0;font-size:1.5em;font-weight:900}
 .team{flex:1;min-width:0;position:relative;display:flex;align-items:center;gap:.5em;padding:.2em .7em;border-radius:.4em;background:var(--t);color:var(--ti);overflow:hidden;white-space:nowrap}
 .team::after{content:"";position:absolute;left:0;bottom:0;height:.22em;width:var(--w,0);background:currentColor;opacity:.75;transition:width .5s}
 .team span{margin-left:auto}.team em{font-style:normal;background:var(--ti);color:var(--t);border-radius:.3em;padding:0 .35em;font-size:.85em}
-.t3 em{color:#fff}
+/* 5チームから：1段に8チームまで */
+.teambar.many{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:.3em;font-size:1.05em}
+.teambar.many .team{gap:.25em;padding:.15em .45em .25em}
+.team{border:1px solid rgba(128,128,128,.5)}
+.tfinal.many{display:grid;grid-template-columns:1fr 1fr;font-size:1.05em;flex:0 1 auto;min-height:0;overflow:auto}.tfinal.many .win{grid-column:1/-1}
+.memlist.teams.many{grid-template-columns:repeat(auto-fill,minmax(8.5em,1fr))}.memlist.teams.many .chip{font-size:1.05em}
+.tcol{cursor:pointer;box-shadow:0 0 0 1px rgba(128,128,128,.45)}.cell.tm.t15{outline:1px solid rgba(128,128,128,.6)}.memlist .chip.picked{outline:.2em solid #f59e0b;outline-offset:.12em}
 .cell.tm{border-top:.5em solid var(--t)}
 .memhead{display:flex;align-items:center;gap:1em;flex-wrap:wrap}.memhead .btn{padding:.3em .8em}.memhead span{display:flex;gap:.5em}
 .memhead .btn[aria-pressed=true]{border-color:var(--ng);color:var(--ng)}
@@ -283,6 +293,6 @@ html[data-theme="navy"] .chip:not(.s1){box-shadow:0 0 0 1px rgba(255,255,255,.28
 <script src="../shared/qrcode.js"></script>
 <script src="battle.js?v=6"></script>
 <script src="class_kyotsu.js?v=2"></script>
-<script src="class.js?v=11"></script>
+<script src="class.js?v=12"></script>
 </body>
 </html>
