@@ -18,9 +18,10 @@
    ルームを作れるのは管理者だけ（画面では RB.isAdmin()、サーバーでは 2026-12-27 のルールで防ぐ）。
      meta    {mode:'class', status:'class', host(uid), hostName, genre, created, log, round, phase, view,
               qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数か得点,ドボンなら1]},
+              pace(正解発表から次の問題までの秒・0は先生が進める), revAt(正解発表の時刻), hold(自動で進むのを止めている),
               style, dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
               out:{pid:true}(この問題で間違えた人), turn:{pid,name,at}(いま答える人), last:{name,k:'ok'|'ng'|'late',at}}
-             phase … lobby 待機 / ask 回答中 / closed 締切 / reveal 正解発表 / end 結果 / bye 解散
+             phase … lobby 待機 / ready 1問目の前のカウントダウン / ask 回答中 / closed 締切 / reveal 正解発表 / end 結果 / bye 解散
              status を 'wait' にしないので、対戦の「開設中のルーム」には出ない
      members/{pid} {name, joined}   conn/{pid} true か 切断時刻
      buzz_{round}/{pid}/{idx} 早押しボタンを押した時刻
@@ -29,18 +30,23 @@
 (function(){
   const ROOT='mpRooms', LOG='mpLog', ROOM_TTL=3*3600*1000;
   const MAX_STUDENTS=50;       // 1ルームの生徒の上限
-  const READY_MS=3500;         // 1問目の前のカウントダウン
+  const READY_MS=3000;         // 1問目の前のカウントダウン
   const GRACE_MS=800;          // 時間切れのあと、締め切るまでの余裕（通信の遅れの分）
   const NAME_KEY='classNames_v1', SET_KEY='classSettings_v1';
   const N_OPTS=[5,10,15,20], LIMIT_OPTS=[0,10,15,20,30,45,60,90,120,180];
+  /* 次の問題へ：秒を選ぶと、締切 → 正解発表 → 次の問題と自動で進む（正解発表の秒数）。0 は先生がボタンで進める。
+     自動のときも、全員が答えたら締め切るのは、選び直しのない「スピード」だけ（2026-12-27 先生：締切は制限時間） */
+  const PACE_OPTS=[2,3,5,8,12,0];
+  const PACE=3, KY_PACE=5;      // 最初の秒数。共通テストセットは解説が長いので長め
+  const ALL_WAIT=300;           // 全員が答えてから締め切るまで
   const KY_LIMIT=60;            // 共通テストセットの最初の制限時間（クエストと同じ1問60秒）
   // スピードの配点：マリオカート8 デラックスの順位ごとの点。13番目からも、正解なら1点
   const SPEED_PTS=[15,12,10,9,8,7,6,5,4,3,2,1];
   const STYLES=[['','全員で解く'],['speed','スピード（早い正解ほど高得点）'],['buzz','早押し（先に押した1人が答える）']];
   const DOBON_OPTS=[0,1,2,3,5];
   const BUZZ_WAIT=250;         // 最初の1人が届いてから、通信の遅れで後から届く人を待つ時間
-  const BUZZ_PAUSE=1500;       // 間違いのあと、次の人に回すまでの時間
-  const answerMs=q=>q&&(q.long||q.multi)?15000:10000;  // 早押しで、押したあとに答えを選ぶ時間
+  const BUZZ_PAUSE=900;        // 間違いのあと、次の人に回すまでの時間
+  const ANSWER_MS=5000;        // 早押しで、押したあとに答えを選ぶ時間（2026-12-28 先生：一律5秒）
   const DEMO=/[?&]demo=1\b/.test(location.search);
   // 問題：対戦と同じ5分野（RB.questions）＋共通テストセット（class_kyotsu.js）
   const BQ=RB.questions, KY=KYOTSU, kyQ=new Map();
@@ -76,7 +82,12 @@
   function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),2600); }
 
   let db=null, offset=0, online=true, room=null;
-  const serverNow=()=>Date.now()+offset;
+  /* 時刻は先生の画面にそろえる。サーバーとの時差（offset）は、読み込み中で重い端末だと数秒ずれることがあり、
+     各端末が自分で開始時刻を判断すると、モニターのカウント中にスマホへ問題が出ていた（2026-12-28）。
+     - 問題を出す合図は先生の画面だけが送る（ready → ask）。届くまでスマホには出ない
+     - 生徒の端末は、合図に書かれた時刻と届いた時刻の差を時差に使う（room.sync）。通信の遅れが一番小さいものを採る */
+  const serverNow=()=>Date.now()+(room&&room.sync!=null?room.sync:offset);
+  const syncTo=(r,at)=>{ const d=at-Date.now(); r.sync=r.sync==null?d:Math.max(r.sync,d); };
   function getDb(){
     if(db) return db;
     db=firebase.database();
@@ -132,6 +143,54 @@
   const canPress=(m,p)=>!isDead(m,p)&&!(m.out||{})[p];
   const plus=(o,p,n)=>Object.assign({},o,{[p]:((o||{})[p]||0)+n});
   const missText=(m,p)=>m.dobon?`ミス${missOf(m,p)}/${m.dobon}`:`ミス${missOf(m,p)}`;
+
+  /* ---------- チーム戦 ----------
+     meta.teams チーム数（0・なしは個人戦）  meta.team {pid:0から}  meta.skill {pid:{s,n}} これまでの順位の良さ（1が1位・0が最下位の合計と回数）
+     チームの得点は全員の合計。人数がちがうときは、1人あたりの平均でくらべる */
+  const TEAMS=[['🔴','赤'],['🔵','青'],['🟢','緑'],['🟡','黄']];
+  const teamName=k=>TEAMS[k][0]+TEAMS[k][1]+'チーム';
+  const teamOf=(m,p)=>{ const k=m.teams?(m.team||{})[p]:null; return k>=0&&k<m.teams?k:null; };
+  const mark=(m,p)=>{ const k=teamOf(m,p); return k==null?'':TEAMS[k][0]; };
+  // 強い順に並べて、折り返しながら配る（1→2→3→3→2→1…）。記録のない人は真ん中とみなす
+  function splitTeams(r,n){
+    const sk=r.meta.skill||{}, v=p=>sk[p]&&sk[p].n?sk[p].s/sk[p].n:.5, rnd={}, team={};
+    const S=students(r); S.forEach(p=>rnd[p]=Math.random());
+    S.sort((a,b)=>v(b)-v(a)||rnd[a]-rnd[b]).forEach((p,i)=>{ const x=i%(n*2); team[p]=x<n?x:n*2-1-x; });
+    return team;
+  }
+  // まだチームのない人（あとから来た人）を、人数の少ないチームに入れる
+  function fillTeams(r){
+    const m=r.meta, team=Object.assign({},m.team); if(!m.teams) return null;
+    const S=students(r), size=Array(m.teams).fill(0), rest=[];
+    S.forEach(p=>{ const k=teamOf(m,p); if(k==null) rest.push(p); else size[k]++; });
+    rest.forEach(p=>{ const k=size.indexOf(Math.min(...size)); team[p]=k; size[k]++; });
+    return rest.length?team:null;
+  }
+  function teamTick(r){
+    if(r.filling) return; const team=fillTeams(r); if(!team) return;
+    r.filling=true;
+    const add=Object.fromEntries(Object.entries(team).filter(([p])=>teamOf(r.meta,p)==null).map(([p,k])=>[p,k]));
+    r.ref.child('meta/team').update(add).catch(logErr).then(()=>{ r.filling=false; });
+  }
+  // チームの得点。強い順に並べて rank を付ける。gain はこの問題で入った点
+  function teamScores(r){
+    const m=r.meta, i=m.idx, q=Q((m.qs||[])[i]), rev=m.phase==='reveal', done=rev||m.phase==='end';
+    const L=[...Array(m.teams)].map((_,k)=>({k,n:0,sum:0,gain:0}));
+    students(r).forEach(p=>{
+      const t=L[teamOf(m,p)]; if(!t) return;
+      t.n++; t.sum+=hasPts(m)?totOf(m,p):scoreOf(r,p,done?i:i-1).score;
+      if(rev) t.gain+=hasPts(m)?(m.got||{})[p]||0:isRight(q,ansOf(r,p,i))?1:0;
+    });
+    const T=L.filter(t=>t.n), even=new Set(T.map(t=>t.n)).size<2;
+    T.forEach(t=>{ t.val=even?t.sum:t.sum/t.n; t.text=even?t.sum+'点':'平均'+t.val.toFixed(1)+'点'; });
+    const S=T.slice().sort((a,b)=>b.val-a.val);
+    S.forEach((t,j)=>{ t.rank=j&&S[j-1].val===t.val?S[j-1].rank:j+1; });
+    return {list:T,order:S};
+  }
+  const teamBar=r=>{
+    const {list}=teamScores(r), top=Math.max(...list.map(t=>t.val),0);
+    return list.map(t=>`<div class="team t${t.k}" style="--w:${top?Math.round(t.val/top*100):0}%"><b>${t.rank===1&&top?'👑':''}${TEAMS[t.k][1]}</b><span>${t.text}</span>${t.gain?`<em>+${t.gain}</em>`:''}</div>`).join('');
+  };
 
   /* ================= 入口 ================= */
   function home(code,msg){
@@ -213,6 +272,8 @@
     listen(r,r.ref.child('meta'),s=>{
       const meta=s.val();
       if(!meta||meta.phase==='bye'){ home('','ルームを閉じました'); return; }
+      const stage=[meta.round,meta.idx,meta.phase].join();
+      if(r.stage!==stage){ r.stage=stage; r.changed=Date.now(); r.allAt=0; }
       r.meta=meta;
       if(meta.round&&r.ansRound!==meta.round){
         if(r.ansOff) r.ansOff();
@@ -245,37 +306,48 @@
       return c?Object.assign(m,c):undefined;
     },undefined,false).catch(e=>{ console.warn('[CLASS]',e); toast('通信できませんでした。もう一度押してください'); });
   }
-  const CLEAR={got:null,out:null,turn:null,last:null};  // 1問ごとに消すもの
+  const CLEAR={revAt:null,hold:null,got:null,out:null,turn:null,last:null};  // 1問ごとに消すもの
   function begin(){
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    const style=$('sStyle').value, dobon=+$('sDobon').value;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon},KY.isKyotsu(genre)?{limitKy:limit,calc:$('sCalc').value}:{limit}));
+    const pace=+$('sPace').value, style=$('sStyle').value, dobon=+$('sDobon').value;
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon},KY.isKyotsu(genre)?{limitKy:limit,paceKy:pace,calc:$('sCalc').value}:{limit,pace}));
     const qs=QS.buildPool(genre).slice(0,n), round=(r.meta.round|0)+1;
     const players={}; students(r).forEach(p=>players[p]=r.members[p].name);
+    const team=fillTeams(r)||r.meta.team||null;
     qs.slice(0,2).forEach(id=>QS.preload(Q(id)));
-    step(Object.assign({phase:'ask',round,qs,idx:0,genre,limit,startAt:serverNow()+READY_MS,final:null,style,dobon,tot:null,miss:null},CLEAR,
+    step(Object.assign({phase:'ready',round,qs,idx:0,genre,limit,sentAt:serverNow(),startAt:serverNow()+READY_MS,final:null,finalT:null,team,style,dobon,pace,tot:null,miss:null},CLEAR,
       style==='buzz'?{view:'choices'}:{})).then(()=>{
-      logRef(r,round).child('start').set({at:TS(),genre,players,mode:'class',style}).catch(logErr);
+      logRef(r,round).child('start').set({at:TS(),genre,players,mode:'class',style,team:r.meta.teams?team:null}).catch(logErr);
     });
   }
   function next(){
     const r=room, m=r&&r.meta; if(!m) return;
     if(Date.now()-r.pressed<500) return;  // 二度押しで段階を飛ばさない
+    if(m.pace&&['ask','closed'].includes(m.phase)&&Date.now()-(r.changed||0)<700) return;  // 自動で切り替わった直後の操作は、前の画面へのものとみなす
     r.pressed=Date.now();
     if(m.phase==='lobby') begin();
-    else if(m.phase==='ask'){ if(serverNow()>=m.startAt) step({phase:'closed',turn:null}); }
-    else if(m.phase==='closed') step(m.style==='speed'?x=>speedPoints(r,x):{phase:'reveal'});
-    else if(m.phase==='reveal'){
-      if(hasNext(r)) step(Object.assign({phase:'ask',idx:m.idx+1,startAt:serverNow()},CLEAR));
-      else{
-        const final={}; ranking(r).forEach(x=>{ final[x.pid]=[x.rank,x.score,x.dead?1:0]; });
-        step({phase:'end',final});
-      }
-    }
+    else if(m.phase==='ask') finish(r);
+    else if(m.phase==='closed') step(x=>reveal(r,x));
+    else if(m.phase==='reveal') goNext(r);
     else if(m.phase==='end') step({phase:'lobby'});
   }
+  function goNext(r){
+    if(hasNext(r)) return step(Object.assign({phase:'ask',idx:r.meta.idx+1,startAt:serverNow()},CLEAR));
+    const final={}, R=ranking(r), skill=Object.assign({},r.meta.skill);
+    R.forEach(x=>{
+      final[x.pid]=[x.rank,x.score,x.dead?1:0];
+      const o=skill[x.pid]||{s:0,n:0};
+      if(R.length>1) skill[x.pid]={s:o.s+1-(x.rank-1)/(R.length-1),n:o.n+1};  // 次のチーム分けに使う
+    });
+    const finalT=r.meta.teams?Object.fromEntries(teamScores(r).order.map(t=>['t'+t.k,[t.rank,t.text]])):null;
+    return step({phase:'end',final,finalT,skill});
+  }
+  // 正解発表の段階へ。スピードはここで得点をつける
+  const reveal=(r,m)=>Object.assign({phase:'reveal',turn:null,revAt:serverNow()},m.style==='speed'?speedPoints(r,m):{});
+  // 回答を締め切る。自動で進めるときは、そのまま正解発表まで進む
+  const finish=r=>step(r.meta.pace?x=>reveal(r,x):{phase:'closed',turn:null});
   // 早押しで全員がドボンになったら、残りの問題は出さない
   function hasNext(r){ const m=r.meta, S=students(r); return m.idx+1<m.qs.length&&!(S.length&&S.every(p=>isDead(m,p))); }
   // 正解した人を早い順に並べて点をつける。同じ時刻なら同じ順位
@@ -288,7 +360,7 @@
   function speedPoints(r,m){
     const got={}; let tot=m.tot||{};
     speedOrder(r).forEach(x=>{ got[x.pid]=x.pts; tot=plus(tot,x.pid,x.pts); });
-    return {phase:'reveal',got,tot};
+    return {got,tot};
   }
   // 早押しで順番を待っている人（押した順）
   function queue(r){
@@ -302,13 +374,13 @@
     const go=f=>{ r.busy=true; step(f).then(()=>{ r.busy=false; }); return true; };
     if(m.turn){
       const {pid,at,name}=m.turn, a=ansOf(r,pid,m.idx);
-      const late=now-at>answerMs(q)+GRACE_MS||(m.kick||{})[pid];
+      const late=now-at>ANSWER_MS+GRACE_MS||(m.kick||{})[pid];
       if(!a&&!late) return true;
       const k=!a?'late':isRight(q,a)?'ok':'ng';
       return go(x=>{
         if(!x.turn||x.turn.pid!==pid||x.turn.at!==at) return null;
         const c={turn:null,last:{pid,name,k,at:now}};
-        return Object.assign(c,k==='ok'?{phase:'reveal',got:{[pid]:1},tot:plus(x.tot,pid,1)}
+        return Object.assign(c,k==='ok'?{phase:'reveal',revAt:now,got:{[pid]:1},tot:plus(x.tot,pid,1)}
           :{out:Object.assign({},x.out,{[pid]:true}),miss:plus(x.miss,pid,1),startAt:x.startAt+(now-at)});
       });
     }
@@ -321,25 +393,42 @@
       return go(x=>x.turn||(x.out||{})[pid]?null:{turn:{pid,name,at:serverNow()},last:null});
     }
     const S=students(r);
-    if(S.length&&!S.some(p=>canPress(m,p))) return go({phase:'reveal'});  // 答えられる人がいなくなった
+    if(S.length&&!S.some(p=>canPress(m,p))) return go(x=>reveal(r,x));  // 答えられる人がいなくなった
     return false;
   }
   function hostTick(){
-    const r=room, m=r&&r.meta; if(!m||m.phase!=='ask') return;
+    const r=room, m=r&&r.meta; if(!m) return;
+    if(m.teams) teamTick(r);
+    if(m.phase==='reveal'&&m.pace){ autoNext(r); return; }
     const left=m.startAt-serverNow();
-    if(left>0){ const c=$('hReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
-    if(!/^game/.test(r.mount||'')) renderHost();
+    if(m.phase==='ready'){
+      const c=$('hReady'); if(c) c.textContent=Math.max(1,Math.ceil(left/1000));
+      if(left<=0&&!r.busy){ r.busy=true; step(()=>({phase:'ask',startAt:serverNow()})).then(()=>{ r.busy=false; }); }
+      return;
+    }
+    if(m.phase!=='ask') return;
     drawTime($('hTime'),m);
     if(isBuzz(m)){ drawTurn($('hTurn'),m); if(buzzTick(r)) return; }
     // 自動で締め切るのは時間切れのときだけ。全員が答えても、選び直せるように先生が締め切るまで待つ（2026-12-27 先生）
-    const over=m.limit&&-left>=m.limit*1000+GRACE_MS;
+    let over=m.limit&&-left>=m.limit*1000+GRACE_MS;
+    if(m.pace&&m.style==='speed'){
+      if(!allIn(r)) r.allAt=0; else if(!r.allAt) r.allAt=Date.now(); else if(Date.now()-r.allAt>=ALL_WAIT) over=true;
+    }
     if(over&&r.closing!==m.round+'-'+m.idx){
       const key=r.closing=m.round+'-'+m.idx;
-      step({phase:'closed'}).then(()=>{ if(r.meta.phase==='ask'&&r.closing===key) r.closing=false; });
+      finish(r).then(()=>{ if(r.meta.phase==='ask'&&r.closing===key) r.closing=false; });
     }
   }
+  // 全員が答えたか（通信が切れている人は待たない）
+  function allIn(r){ const S=students(r).filter(p=>r.conn[p]===true); return S.length>0&&S.every(p=>ansOf(r,p,r.meta.idx)); }
+  const nextText=(r,m)=>(hasNext(r)?'次の問題へ':'結果を見る')+(m.pace&&!m.hold&&m.revAt?' '+Math.max(0,Math.ceil((m.revAt+m.pace*1000-serverNow())/1000)):'');
+  function autoNext(r){
+    const m=r.meta, b=$('hNext'); if(b) b.textContent=nextText(r,m);
+    if(r.busy||m.hold||!m.revAt||serverNow()<m.revAt+m.pace*1000) return;
+    r.busy=true; goNext(r).then(()=>{ r.busy=false; });
+  }
   function drawTurn(el,m){
-    if(el&&m.turn) el.textContent=Math.max(0,Math.ceil((m.turn.at+answerMs(Q(m.qs[m.idx]))-serverNow())/1000));
+    if(el&&m.turn) el.textContent=Math.max(0,Math.ceil((m.turn.at+ANSWER_MS-serverNow())/1000));
   }
   function drawTime(box,m){
     if(!box) return;
@@ -374,7 +463,7 @@
     const r=room, m=r&&r.meta; if(!m) return;
     if(m.phase==='lobby') return renderLobby(r);
     if(m.phase==='end') return renderFinal(r);
-    if(m.phase==='ask'&&serverNow()<m.startAt){
+    if(m.phase==='ready'){
       if(mount(r,'ready')) $('mon').innerHTML=`<div class="ready"><div>${esc(QS.scopeLabel(m.genre))}　全${m.qs.length}問</div>${m.style?`<div class="rule">${ruleText(m)}</div>`:''}<div class="num" id="hReady"></div></div>`;
       return;
     }
@@ -382,13 +471,13 @@
   }
   const ruleText=m=>isBuzz(m)
     ? `🔔 早押し：わかったらボタンを押す。正解で1点${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
-    : '⚡ スピード：早く正解した人から 15・12・10・9・8…点';
+    : '⚡ スピード：早く正解した人から 15・12・10・9・8…点（選び直しなし）';
   function mount(r,key){ if(r.mount===key) return false; r.mount=key; return true; }
 
   function renderLobby(r){
     const mon=$('mon'), url=location.origin+location.pathname+'#'+r.code;
     if(mount(r,'lobby')){
-      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT,calc:'',style:'',dobon:3},load(SET_KEY,{}));
+      const set=Object.assign({field:'ino',genre:'',n:10,pace:PACE,paceKy:KY_PACE,limit:30,limitKy:KY_LIMIT,calc:'',style:'',dobon:3},load(SET_KEY,{}));
       const qr=qrcode(0,'M'); qr.addData(url); qr.make();
       const opt=(v,cur,label)=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`;
       mon.innerHTML=`<div class="lobby">
@@ -398,15 +487,17 @@
             <div>コード</div><div class="bigcode">${esc(r.code)}</div>
           </div>
           <div class="rightcol">
-            <div class="panelbox mems"><b id="hCount"></b><div class="memlist" id="hMems"></div></div>
+            <div class="panelbox mems"><div class="memhead"><b id="hCount"></b><span id="hTeamCtl"><button class="btn quiet" id="hSplit">強さが均等になるように分け直す</button><button class="btn quiet" id="hKick" aria-pressed="false">生徒を外す</button></span></div><div class="memlist" id="hMems"></div></div>
             <div class="panelbox">
               <div class="sets">
                 <label class="w2">遊び方<select id="sStyle">${STYLES.map(([v,l])=>opt(v,set.style,l)).join('')}</select></label>
+                <label>チーム戦<select id="sTeams">${[0,2,3,4].map(n=>opt(n,r.meta.teams||0,n?n+'チーム':'なし')).join('')}</select></label>
                 <label id="lDobon">ドボン<select id="sDobon">${DOBON_OPTS.map(n=>opt(n,set.dobon,n?'ミス'+n+'回':'なし')).join('')}</select></label>
                 <label>分野<select id="sField">${QS.fieldList().map(f=>opt(f.key,set.field,f.label)).join('')}</select></label>
                 <label>範囲<select id="sScope"></select></label>
                 <label id="lCalc">計算問題<select id="sCalc">${[['','すべて'],['nocalc','計算なし'],['calc','計算あり']].map(([v,l])=>opt(v,set.calc,l)).join('')}</select></label>
                 <label>問題数<select id="sN">${N_OPTS.map(n=>opt(n,set.n,n+'問')).join('')}</select></label>
+                <label>次の問題へ<select id="sPace">${PACE_OPTS.map(n=>opt(n,set.pace,n?'自動（'+n+'秒後）':'先生が進める')).join('')}</select></label>
                 <label>制限時間<select id="sLimit">${LIMIT_OPTS.map(s=>opt(s,set.limit,s?s+'秒':'なし')).join('')}</select></label>
               </div>
             </div>
@@ -419,22 +510,35 @@
         $('lCalc').hidden=!ky;
         $('sScope').innerHTML=o.length?o.map(x=>opt(x.value,x.value.replace(/\/.*/,'')===cur?x.value:'',x.label)).join(''):'<option value="">読み込めませんでした</option>';
       };
-      // 共通テストセットは記述が長いので、制限時間を別に覚えておく
-      const field=()=>{ scopes(); $('sLimit').value=KY.isKyotsu($('sField').value)?set.limitKy:set.limit; };
+      // 共通テストセットは記述が長いので、制限時間と次へ進む秒数を別に覚えておく
+      const field=()=>{ scopes(); const ky=KY.isKyotsu($('sField').value); $('sLimit').value=ky?set.limitKy:set.limit; $('sPace').value=ky?set.paceKy:set.pace; };
       $('sField').onchange=field; $('sCalc').onchange=scopes; field();
+      r.kicking=false;
+      $('sTeams').onchange=()=>{ const n=+$('sTeams').value; r.ref.child('meta').update({teams:n,team:n?splitTeams(r,n):null}).catch(()=>toast('変えられませんでした')); };
+      $('hSplit').onclick=()=>r.ref.child('meta/team').set(splitTeams(r,r.meta.teams)).catch(()=>toast('分けられませんでした'));
+      $('hKick').onclick=()=>{ r.kicking=!r.kicking; $('hKick').setAttribute('aria-pressed',r.kicking); renderHost(); };
       const styles=()=>{ $('lDobon').hidden=$('sStyle').value!=='buzz'; };
       $('sStyle').onchange=styles; styles();
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('hBye').onclick=()=>{ if(confirm('ルームを閉じます。生徒の画面も終了します。よろしいですか？')) r.ref.child('meta').update({phase:'bye',created:0}).catch(()=>toast('閉じられませんでした')); };
       $('hMems').onclick=e=>{
         const b=e.target.closest('[data-pid]'); if(!b) return;
+        const p=b.dataset.pid, n=r.meta.teams;
+        if(n&&!r.kicking){ r.ref.child('meta/team/'+p).set(((teamOf(r.meta,p)||0)+1)%n).catch(()=>toast('変えられませんでした')); return; }
         if(confirm('「'+b.textContent+'」さんをルームから外しますか？')) r.ref.child('meta/kick/'+b.dataset.pid).set(true).catch(()=>toast('外せませんでした'));
       };
     }
     const S=students(r);
     $('hCount').textContent=`参加者 ${S.length}人`;
     $('hNext').disabled=!S.length;
-    setHTML($('hMems'),S.map(p=>`<button class="chip${colorOf(r.members,p)}${r.conn[p]===true?'':' off'}" data-pid="${esc(p)}" title="押すとルームから外せます">${esc(r.members[p].name)}</button>`).join('')||'<span class="muted">生徒の参加を待っています</span>');
+    const n=r.meta.teams||0, kick=!n||r.kicking;
+    $('hTeamCtl').hidden=!n; $('sTeams').value=n;
+    $('hKick').textContent=r.kicking?'外すのをやめる':'生徒を外す';
+    const chip=p=>`<button class="chip${colorOf(r.members,p)}${r.conn[p]===true?'':' off'}" data-pid="${esc(p)}" title="${kick?'押すとルームから外せます':'押すと次のチームに移ります'}">${esc(r.members[p].name)}</button>`;
+    $('hMems').classList.toggle('teams',!!n);
+    setHTML($('hMems'),!S.length?'<span class="muted">生徒の参加を待っています</span>'
+      :n?[...Array(n)].map((_,k)=>{ const T=S.filter(p=>teamOf(r.meta,p)===k); return `<div class="tcol t${k}"><b>${teamName(k)}　${T.length}人</b><div>${T.map(chip).join('')}</div></div>`; }).join('')+`<div class="muted tnote">${r.kicking?'外す生徒の名前を押してください':'名前を押すと、次のチームに移ります。分け直すときは、これまでの順位を使います'}</div>`
+      :S.map(chip).join(''));
   }
   function full(){
     if(document.fullscreenElement) document.exitFullscreen();
@@ -442,7 +546,7 @@
   }
 
   // 共通テストセットは画面の割り付けが違うので、作り直す単位を分ける
-  const gameKey=(m,q)=>'game:'+(m.view==='choices'?'choices':'grid')+(q.long?':long':'')+(m.style?':'+m.style:'');
+  const gameKey=(m,q)=>'game:'+(m.view==='choices'?'choices':'grid')+(q.long?':long':'')+(m.style?':'+m.style:'')+(m.teams?':team':'');
   function renderGame(r){
     const m=r.meta, q=Q(m.qs[m.idx]), view=m.view==='choices'?'choices':'grid';
     if(!q){ toast('問題データを読み込めませんでした。ページを読み込み直してください'); return; }
@@ -451,25 +555,31 @@
       $('mon').innerHTML=`
         <div class="top"><span class="no" id="hNo"></span><span class="tag" id="hTag"></span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="time" id="hTime"><i></i></div>
+        ${m.teams?'<div class="teambar" id="hTeam"></div>':''}
         ${isBuzz(m)?'<div class="buzzbar" id="hBuzz"></div>':''}
         <div class="stage ${view}${q.long?' long':''}">${view==='grid'
           ? `<div class="strip">${qa}</div><div class="cells" id="hCells"></div>`
           : `<div class="left">${qa}</div><div class="rows" id="hRows"></div>`}</div>
-        <div class="ctrl"><button class="btn main" id="hNext"></button>
+        <div class="ctrl"><button class="btn main" id="hNext"></button><button class="btn" id="hHold" hidden></button>
           <div class="seg"><button data-v="grid" class="${view==='grid'?'on':''}">一斉に○×</button><button data-v="choices" class="${view==='choices'?'on':''}">選択肢と名前</button></div>
           <span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button><button class="btn quiet" id="hStop">途中で終わる</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('mon').querySelectorAll('.seg button').forEach(b=>b.onclick=()=>r.ref.child('meta/view').set(b.dataset.v));
+      $('hHold').onclick=()=>step(x=>x.hold?{hold:null,revAt:serverNow()}:{hold:true});
       $('hStop').onclick=()=>{ if(confirm('途中で終わって、待機画面に戻りますか？')) r.ref.child('meta').update({phase:'lobby'}); };
       r.cells={};
     }
-    const S=students(r), i=m.idx, done=S.filter(p=>ansOf(r,p,i)).length;
+    // チーム戦では、同じチームの人を並べる
+    const S=m.teams?students(r).sort((a,b)=>teamOf(m,a)-teamOf(m,b)):students(r), i=m.idx, done=S.filter(p=>ansOf(r,p,i)).length;
     $('hNo').textContent=`第${i+1}問 / ${m.qs.length}`;
     $('hTag').textContent=q.genre;
-    $('hNext').textContent=m.phase==='ask'?'締め切る':m.phase==='closed'?'正解発表':hasNext(r)?'次の問題へ':'結果を見る';
+    $('hNext').textContent=m.phase==='ask'?'締め切る':m.phase==='closed'?'正解発表':nextText(r,m);
+    $('hHold').hidden=!(m.pace&&m.phase==='reveal');
+    $('hHold').textContent=m.hold?'▶ 自動で進む':'⏸ 止めて解説';
     drawTime($('hTime'),m);
     const stmts=q.long&&!q.combo&&view==='grid'?q.choices.map((c,k)=>`<div class="st${m.phase==='reveal'&&c.ok?' ok':''}"><b>${NUM[k]}</b><span>${c.html}</span></div>`).join(''):'';
     if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${stmts}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
+    if(m.teams) setHTML($('hTeam'),teamBar(r));
     if(isBuzz(m)) renderBuzz(r,S);
     const right=S.filter(p=>isRight(q,ansOf(r,p,i))).length;
     const side=$('hSide');
@@ -484,14 +594,14 @@
     }
     if(view==='grid') renderCells(r,q,S); else renderRows(r,q,S);
   }
-  const nameChip=(r,p)=>`<span class="chip${colorOf(r.members,p)}">${esc((r.members[p]||{}).name)}</span>`;
+  const nameChip=(r,p)=>`<span class="chip${colorOf(r.members,p)}">${mark(r.meta,p)}${esc((r.members[p]||{}).name)}</span>`;
   const fastHTML=r=>{
     const o=speedOrder(r).filter(x=>(r.meta.got||{})[x.pid]).slice(0,3);
     return o.length?`<div class="fast">${o.map(x=>`<span>⚡${nameChip(r,x.pid)} ${(x.t/1000).toFixed(1)}秒 <b>+${r.meta.got[x.pid]}</b></span>`).join('')}</div>`:'';
   };
   // 早押しの帯：いま答える人、判定、順番待ち
   function renderBuzz(r,S){
-    const m=r.meta, L=m.last, Qu=queue(r), chip=x=>`<span class="chip${colorOf(r.members,x.pid)}">${esc(x.name)}</span>`;
+    const m=r.meta, L=m.last, Qu=queue(r), chip=x=>`<span class="chip${colorOf(r.members,x.pid)}">${mark(m,x.pid)}${esc(x.name)}</span>`;
     let cls='', html;
     if(m.turn){ cls='turn'; html=`🔔 ${chip(m.turn)} <span>さん、答えをどうぞ！</span><b class="sec" id="hTurn"></b>`; }
     else if(L&&L.k==='ok'){ cls='ok'; html=`<b>○ 正解！</b> ${chip(L)} <span>+1点</span>`; }
@@ -528,6 +638,7 @@
     box.style.setProperty('--u',(best.u-8)+'px');
     for(const k in room.cells) room.cells[k].style.setProperty('--u',(best.u-8)+'px');
   }
+  const teamCls=(m,p)=>{ const k=teamOf(m,p); return k==null?'':' tm t'+k; };
   function renderCells(r,q,S){
     const box=$('hCells'), m=r.meta, i=m.idx;
     for(const p in r.cells) if(!S.includes(p)){ r.cells[p].remove(); delete r.cells[p]; }
@@ -538,12 +649,13 @@
       const sc=scoreOf(r,p,rev?i:i-1);
       const cls=rev?(ok?'ok':a?'ng':'miss'):a?'done':m.phase==='closed'?'miss':'';
       if(isBuzz(m)) return buzzCell(r,q,p,el);
-      const cn='cell '+cls+(r.conn[p]===true?'':' off');
+      const cn='cell '+cls+teamCls(m,p)+(r.conn[p]===true?'':' off');
       if(el.className!==cn) el.className=cn;
       const mk=rev&&a?`<div class="mk">${ok?'○':'×'}</div>`:`<div class="mk word">${a?'回答ずみ':rev||m.phase==='closed'?'未回答':'考え中'}</div>`;
       const pick=rev&&a&&!q.ox?picksOf(a).map(k=>NUM[k]).join('')+'　':'';
       setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div>${mk}<div class="pt">${pick}${m.style==='speed'?`<span>${rev&&(m.got||{})[p]?'+'+m.got[p]+'　':''}${totOf(m,p)}点</span>`:`<span>${sc.score}問正解</span>`}${sc.streak>=3?` <span>🔥${sc.streak}</span>`:''}</div>`);
     });
+    if(m.teams) S.forEach((p,k)=>{ r.cells[p].style.order=k; });
     layoutCells(S.length);
   }
 
@@ -551,7 +663,7 @@
     const m=r.meta, a=ansOf(r,p,m.idx), wait=queue(r).indexOf(p), ask=m.phase==='ask';
     const [cls,mk]=(m.got||{})[p]?['ok','○']:(m.out||{})[p]?['ng','×']:m.turn&&m.turn.pid===p?['turn','🔔']
       :isDead(m,p)?['miss','ドボン']:ask&&wait>=0?['done',wait+1+'番目']:['',''];
-    const cn='cell '+cls+(r.conn[p]===true?'':' off');
+    const cn='cell '+cls+teamCls(m,p)+(r.conn[p]===true?'':' off');
     if(el.className!==cn) el.className=cn;
     const pick=a&&!q.ox&&cls!=='turn'?picksOf(a).map(k=>NUM[k]).join('')+'　':'';
     setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div><div class="mk${mk.length>1&&cls!=='turn'?' word':''}">${mk}</div><div class="pt">${pick}<span>${totOf(m,p)}点</span> <span>${isDead(m,p)&&cls==='ng'?'💥ドボン':missText(m,p)}</span></div>`);
@@ -590,13 +702,14 @@
     const m=r.meta;
     if(mount(r,'end:'+m.round)){
       $('mon').innerHTML=`<div class="top"><span class="no">結果発表</span><span class="tag">${esc(QS.scopeLabel(m.genre))}</span><span class="code">コード <b>${esc(r.code)}</b></span></div>
-        <div class="final"><div class="panelbox"><h2>🏆 ランキング</h2><div class="scroll" id="hRank"></div></div>
+        <div class="final"><div class="panelbox">${m.teams?'<h2>🏆 チームの結果</h2><div class="tfinal" id="hTeam"></div>':'<h2>🏆 ランキング</h2>'}<div class="scroll" id="hRank"></div></div>
         <div class="panelbox"><h2>${isBuzz(m)?'だれも正解できなかった問題':'まちがいが多かった問題'}</h2><div class="scroll" id="hHard"></div></div></div>
         <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
     }
+    if(m.teams) setHTML($('hTeam'),teamScores(r).order.map(t=>`<div class="team t${t.k}${t.rank===1?' win':''}"><b>${t.rank===1?'👑 ':t.rank+'位 '}${TEAMS[t.k][1]}チーム</b><span>${t.text}</span></div>`).join(''));
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
-    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${isBuzz(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
+    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${mark(m,x.pid)}${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${isBuzz(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
     const S=students(r);
     const hard=m.qs.map((id,i)=>{ const q=Q(id); return {q,i,n:S.filter(p=>q&&isRight(q,ansOf(r,p,i))).length}; })
       .filter(x=>x.q&&x.i<=(m.idx|0)&&(isBuzz(m)?!x.n:x.n<S.length)).sort((a,b)=>a.n-b.n).slice(0,3);
@@ -633,6 +746,11 @@
     listen(r,r.ref.child('meta'),s=>{
       const meta=s.val();
       if(!meta||meta.phase==='bye'){ home('','授業は終わりました。おつかれさま！'); return; }
+      // 時刻合わせ（途中参加・読み込み直しの1回目は、いつ送られた合図か分からないので使わない）
+      const stage=[meta.round,meta.idx,meta.phase].join(), live=r.stage&&r.stage!==stage;
+      r.stage=stage;
+      if(live&&meta.phase==='ready'){ r.sync=null; syncTo(r,meta.sentAt); }
+      if(live&&meta.phase==='ask') syncTo(r,meta.startAt);
       if(meta.kick&&meta.kick[m.pid]){ connRef.onDisconnect().cancel(); connRef.set(TS()); home('','ルームから外れました'); return; }
       r.meta=meta;
       if(meta.round&&r.ansRound!==meta.round){
@@ -648,18 +766,16 @@
     r.offs.push(()=>{ if(r.ansOff) r.ansOff(); });
     r.tick=setInterval(()=>{
       const mt=r.meta; if(room!==r||!mt||mt.phase!=='ask') return;
-      const left=mt.startAt-serverNow();
-      if(left>0){ const c=$('sReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
       drawTime($('sTime'),mt); drawTurn($('sTurn'),mt);
       const open=openKey(r);
       if(r.open!==open){ r.open=open; renderStudent(); }
     },100);
   }
-  const inTime=m=>m.phase==='ask'&&serverNow()>=m.startAt&&(!m.limit||clock(m)-m.startAt<m.limit*1000);
+  const inTime=m=>m.phase==='ask'&&(!m.limit||clock(m)-m.startAt<m.limit*1000);
   // 早押しは、自分の番のあいだに1回だけ答えられる
   const canAnswer=(m,r=room)=>isBuzz(m)
-    ? m.phase==='ask'&&!!m.turn&&m.turn.pid===r.me.pid&&!r.ans[m.idx]&&serverNow()<m.turn.at+answerMs(Q(m.qs[m.idx]))
-    : inTime(m);
+    ? m.phase==='ask'&&!!m.turn&&m.turn.pid===r.me.pid&&!r.ans[m.idx]&&serverNow()<m.turn.at+ANSWER_MS
+    : inTime(m)&&!(m.style==='speed'&&r.ans[m.idx]);  // スピードは選び直しなし
   const openKey=r=>[inTime(r.meta),canAnswer(r.meta,r)].join();  // 時間がたつと変わる、画面の状態
   function press(){
     const r=room, m=r.meta;
@@ -678,15 +794,15 @@
   }
   function renderStudent(){
     const r=room, m=r&&r.meta, box=$('stu'); if(!m||!box) return;
-    r.open=openKey(r);  // 今の表示の状態。端末の時計が遅れていて出題前と判断したときも、時間になれば tick が描き直す
+    r.open=openKey(r);  // 今の表示の状態。時間切れなどで変わると tick が描き直す
     const i=m.idx|0, inGame=['ask','closed','reveal'].includes(m.phase);
     const upto=m.phase==='reveal'?i+1:i;
     const got=inGame?m.qs.slice(0,upto).filter((id,k)=>isRight(Q(id),r.ans[k])).length:0;
     const my=r.me.pid, score=hasPts(m)?`<span>${totOf(m,my)}点${isBuzz(m)?'・'+missText(m,my):''}</span>`:`<span>${got}問正解</span>`;
-    const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span>${score}`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
-    if(m.phase==='lobby'){ setHTML(box,head+`<div class="wait"><div class="big">参加できました！</div><div>前の画面を見て、始まるのを待ってね</div></div>`); return; }
+    const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${mark(m,my)}${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span>${score}`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
+    if(m.phase==='lobby'){ setHTML(box,head+`<div class="wait"><div class="big">参加できました！</div>${teamOf(m,my)==null?'':`<div class="tcard t${teamOf(m,my)}">あなたは ${teamName(teamOf(m,my))}</div>`}<div>前の画面を見て、始まるのを待ってね</div></div>`); return; }
     if(m.phase==='end'){ renderStudentEnd(r,box,head); return; }
-    if(m.phase==='ask'&&serverNow()<m.startAt){ setHTML(box,head+`<div class="wait"><div>まもなくスタート</div>${m.style?`<div>${ruleText(m)}</div>`:''}<div class="num" id="sReady"></div></div>`); return; }
+    if(m.phase==='ready'){ setHTML(box,head+`<div class="wait"><div>まもなくスタート</div>${m.style?`<div>${ruleText(m)}</div>`:''}<div class="big">前の画面に注目！</div></div>`); return; }
     const q=Q(m.qs[i]), a=r.ans[i]||null, open=canAnswer(m), rev=m.phase==='reveal', sent=picksOf(a);
     const key=m.round+'-'+i;
     if(r.selKey!==key){ r.selKey=key; r.sel=sent||[]; }
@@ -701,7 +817,8 @@
     else if(rev){
       const ok=isRight(q,a);
       foot=`<div class="result ${ok?'ok':isBuzz(m)&&!a?'':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':isBuzz(m)?'この問題の答え':'未回答'}${(m.got||{})[my]?` +${m.got[my]}点`:''}</b>${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
-    }else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
+    }else if(!open&&sent&&inTime(m)) foot='<div class="status">送りました！ みんなの回答を待っています</div>';
+    else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
     else foot=(q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:'')
       +(sent?'<div class="status">送りました。締切までは変えられます</div>':`<div class="muted" style="text-align:center">${q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね'}</div>`);
     const changed=setHTML(box,head+`<div class="time" id="sTime"><i></i></div><div class="sq">${imgOf(q.pic)}<div>${q.q}</div></div>
@@ -739,7 +856,8 @@
     const m=r.meta, f=(m.final||{})[r.me.pid];
     const wrong=m.qs.map((id,i)=>({q:Q(id),i})).filter(x=>x.q&&!isRight(x.q,r.ans[x.i])&&(!isBuzz(m)||r.ans[x.i])&&x.i<=(m.idx|0));
     const score=m.qs.filter((id,i)=>isRight(Q(id),r.ans[i])).length;
-    if(setHTML(box,head+`<div class="card" style="text-align:center"><div class="sq">${hasPts(m)?`${totOf(m,r.me.pid)}点（${score}問正解）`:`${m.qs.length}問中 ${score}問正解`}</div>${f?`<div class="wait"><div class="big">${f[0]}位</div>${f[2]?'<div>💥 ドボン</div>':''}</div>`:''}</div>
+    const k=teamOf(m,r.me.pid), ft=k==null?null:(m.finalT||{})['t'+k];
+    if(setHTML(box,head+`${ft?`<div class="tcard t${k}">${ft[0]===1?'👑 優勝！ ':ft[0]+'位　'}${teamName(k)}　${ft[1]}</div>`:''}<div class="card" style="text-align:center"><div class="sq">${hasPts(m)?`${totOf(m,r.me.pid)}点（${score}問正解）`:`${m.qs.length}問中 ${score}問正解`}</div>${f?`<div class="wait"><div class="big">${f[0]}位</div>${f[2]?'<div>💥 ドボン</div>':''}</div>`:''}</div>
       <div class="card"><h2>${wrong.length?'まちがえた問題':isBuzz(m)?'まちがえた問題はありません':'全問正解！ 🎉'}</h2>${wrong.map(x=>`<div class="rev"><b>第${x.i+1}問</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div><b>正解 ${rightHTML(x.q)}</b></div><div class="muted">${x.q.explanation}</div></div>`).join('')}</div>`)) scrollTo(0,0);
   }
 
