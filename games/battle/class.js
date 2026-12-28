@@ -5,6 +5,11 @@
    先生の画面（モニター）は2つを切り替えられる：
      grid    … 人数分に分割し、正解発表で一斉に ○／× を出す
      choices … 選択肢を並べ、締切のあと誰がどれを選んだかを出す
+   遊び方（meta.style）は3つ：
+     ''     全員で解く。正解数で順位を決める
+     speed  スピード：全員が答え、正解した人の中で早い順に SPEED_PTS の点が入る
+     buzz   早押し：最初に押した1人だけが答える。正解で1点。間違えたらその問題は休みで、次に押した人の番になる。
+            ミスが dobon 回になった人は、そのあとの問題に参加できない（ドボン）
    URL： class.html#1234 … 生徒として参加（QRコードの中身）
          class.html#host-1234 … そのルームを作った先生の画面（再読み込み・スマホでの遠隔操作用）
          ?demo=1 … 同じアカウントでもタブごとに別の生徒になる（動作確認用）
@@ -12,10 +17,13 @@
    Firebase は対戦と同じ mpRooms/{code} を使う。ルールは battle.js 冒頭。
    ルームを作れるのは管理者だけ（画面では RB.isAdmin()、サーバーでは 2026-12-27 のルールで防ぐ）。
      meta    {mode:'class', status:'class', host(uid), hostName, genre, created, log, round, phase, view,
-              qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数]}}
+              qs:[問題ID], idx, startAt, limit(秒・0はなし), kick:{pid:true}, final:{pid:[順位,正解数か得点,ドボンなら1]},
+              style, dobon(0はなし), tot:{pid:得点}, got:{pid:この問題の得点}, miss:{pid:ミスの合計},
+              out:{pid:true}(この問題で間違えた人), turn:{pid,name,at}(いま答える人), last:{name,k:'ok'|'ng'|'late',at}}
              phase … lobby 待機 / ask 回答中 / closed 締切 / reveal 正解発表 / end 結果 / bye 解散
              status を 'wait' にしないので、対戦の「開設中のルーム」には出ない
      members/{pid} {name, joined}   conn/{pid} true か 切断時刻
+     buzz_{round}/{pid}/{idx} 早押しボタンを押した時刻
      ans_{round}/{pid}/{idx} {c:選んだ番号を並べた文字列（例 "02"）, t:出題からのms}
    記録は対戦と同じ mpLog（管理画面の「対戦記録」に出る）。a/{i} に選んだ選択肢 c も残す */
 (function(){
@@ -26,6 +34,13 @@
   const NAME_KEY='classNames_v1', SET_KEY='classSettings_v1';
   const N_OPTS=[5,10,15,20], LIMIT_OPTS=[0,10,15,20,30,45,60,90,120,180];
   const KY_LIMIT=60;            // 共通テストセットの最初の制限時間（クエストと同じ1問60秒）
+  // スピードの配点：マリオカート8 デラックスの順位ごとの点。13番目からも、正解なら1点
+  const SPEED_PTS=[15,12,10,9,8,7,6,5,4,3,2,1];
+  const STYLES=[['','全員で解く'],['speed','スピード（早い正解ほど高得点）'],['buzz','早押し（先に押した1人が答える）']];
+  const DOBON_OPTS=[0,1,2,3,5];
+  const BUZZ_WAIT=250;         // 最初の1人が届いてから、通信の遅れで後から届く人を待つ時間
+  const BUZZ_PAUSE=1500;       // 間違いのあと、次の人に回すまでの時間
+  const answerMs=q=>q&&(q.long||q.multi)?15000:10000;  // 早押しで、押したあとに答えを選ぶ時間
   const DEMO=/[?&]demo=1\b/.test(location.search);
   // 問題：対戦と同じ5分野（RB.questions）＋共通テストセット（class_kyotsu.js）
   const BQ=RB.questions, KY=KYOTSU, kyQ=new Map();
@@ -89,6 +104,14 @@
     room.offs.forEach(f=>f()); clearInterval(room.tick);
     room=null;
   }
+  // ラウンドごとの回答と早押しを読む（先生は全員分、生徒は自分の分だけ）
+  function watchRound(r,sub,render){
+    const offs=['ans','buzz'].map(k=>{
+      const ref=r.ref.child(k+'_'+r.meta.round+sub), cb=s=>{ r[k]=s.val()||{}; render(); };
+      ref.on('value',cb); return ()=>ref.off('value',cb);
+    });
+    return ()=>offs.forEach(f=>f());
+  }
   const logRef=(r,round)=>getDb().ref(LOG+'/'+r.meta.log+'/rounds/'+round);
   const logErr=e=>console.warn('[CLASS] log',e);
 
@@ -100,6 +123,15 @@
   const rightHTML=q=>q.choices.map((c,i)=>c.ok?(q.ox?'':NUM[i]+' ')+imgOf(c.html):'').filter(Boolean).join('　');
   const rightNo=q=>q.choices.map((c,i)=>c.ok?NUM[i]:'').join('');
   const preload=(r,i)=>{ const id=(r.meta.qs||[])[i]; if(id) QS.preload(Q(id)); };
+
+  /* ---------- 早押し・スピード ---------- */
+  const isBuzz=m=>m.style==='buzz', hasPts=m=>!!m.style;
+  const clock=m=>m.turn?m.turn.at:serverNow();  // 早押しでだれかが答えているあいだ、制限時間は止まる
+  const totOf=(m,p)=>(m.tot||{})[p]||0, missOf=(m,p)=>(m.miss||{})[p]||0;
+  const isDead=(m,p)=>isBuzz(m)&&m.dobon>0&&missOf(m,p)>=m.dobon;
+  const canPress=(m,p)=>!isDead(m,p)&&!(m.out||{})[p];
+  const plus=(o,p,n)=>Object.assign({},o,{[p]:((o||{})[p]||0)+n});
+  const missText=(m,p)=>m.dobon?`ミス${missOf(m,p)}/${m.dobon}`:`ミス${missOf(m,p)}`;
 
   /* ================= 入口 ================= */
   function home(code,msg){
@@ -173,7 +205,7 @@
     await QS.loadAll();
     closeRoom();
     const r=room=newRoom(code);
-    Object.assign(r,{members:{},conn:{},ans:{},ansRound:null,ansOff:null,pressed:0,closing:false,render:renderHost});
+    Object.assign(r,{members:{},conn:{},ans:{},buzz:{},ansRound:null,ansOff:null,pressed:0,closing:false,render:renderHost});
     history.replaceState(null,'',location.pathname+location.search+'#host-'+code);
     app.innerHTML='<div class="mon" id="mon"></div>';
     listen(r,r.ref.child('members'),s=>{ r.members=s.val()||{}; renderHost(); });
@@ -184,11 +216,8 @@
       r.meta=meta;
       if(meta.round&&r.ansRound!==meta.round){
         if(r.ansOff) r.ansOff();
-        r.ansRound=meta.round; r.ans={};
-        const ref=r.ref.child('ans_'+meta.round);
-        const cb=s2=>{ r.ans=s2.val()||{}; renderHost(); };
-        r.ansOff=()=>ref.off('value',cb);
-        ref.on('value',cb);
+        r.ansRound=meta.round; r.ans={}; r.buzz={};
+        r.ansOff=watchRound(r,'',renderHost);
       }
       if(meta.phase==='ask'||meta.phase==='reveal') preload(r,(meta.idx|0)+1);
       renderHost();
@@ -212,19 +241,23 @@
     return r.ref.child('meta').transaction(m=>{
       if(!m) return m;
       if(m.phase!==phase||(m.idx|0)!==(idx|0)||m.round!==round) return;
-      return Object.assign(m,changes);
+      const c=typeof changes==='function'?changes(m):changes;
+      return c?Object.assign(m,c):undefined;
     },undefined,false).catch(e=>{ console.warn('[CLASS]',e); toast('通信できませんでした。もう一度押してください'); });
   }
+  const CLEAR={got:null,out:null,turn:null,last:null};  // 1問ごとに消すもの
   function begin(){
     const r=room, set=load(SET_KEY,{});
     const genre=$('sScope').value, n=+$('sN').value, limit=+$('sLimit').value;
     if(!genre) return;
-    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n},KY.isKyotsu(genre)?{limitKy:limit,calc:$('sCalc').value}:{limit}));
+    const style=$('sStyle').value, dobon=+$('sDobon').value;
+    save(SET_KEY,Object.assign(set,{field:$('sField').value,genre,n,style,dobon},KY.isKyotsu(genre)?{limitKy:limit,calc:$('sCalc').value}:{limit}));
     const qs=QS.buildPool(genre).slice(0,n), round=(r.meta.round|0)+1;
     const players={}; students(r).forEach(p=>players[p]=r.members[p].name);
     qs.slice(0,2).forEach(id=>QS.preload(Q(id)));
-    step({phase:'ask',round,qs,idx:0,genre,limit,startAt:serverNow()+READY_MS,final:null}).then(()=>{
-      logRef(r,round).child('start').set({at:TS(),genre,players,mode:'class'}).catch(logErr);
+    step(Object.assign({phase:'ask',round,qs,idx:0,genre,limit,startAt:serverNow()+READY_MS,final:null,style,dobon,tot:null,miss:null},CLEAR,
+      style==='buzz'?{view:'choices'}:{})).then(()=>{
+      logRef(r,round).child('start').set({at:TS(),genre,players,mode:'class',style}).catch(logErr);
     });
   }
   function next(){
@@ -232,16 +265,64 @@
     if(Date.now()-r.pressed<500) return;  // 二度押しで段階を飛ばさない
     r.pressed=Date.now();
     if(m.phase==='lobby') begin();
-    else if(m.phase==='ask'){ if(serverNow()>=m.startAt) step({phase:'closed'}); }
-    else if(m.phase==='closed') step({phase:'reveal'});
+    else if(m.phase==='ask'){ if(serverNow()>=m.startAt) step({phase:'closed',turn:null}); }
+    else if(m.phase==='closed') step(m.style==='speed'?x=>speedPoints(r,x):{phase:'reveal'});
     else if(m.phase==='reveal'){
-      if(m.idx+1<m.qs.length) step({phase:'ask',idx:m.idx+1,startAt:serverNow()});
+      if(hasNext(r)) step(Object.assign({phase:'ask',idx:m.idx+1,startAt:serverNow()},CLEAR));
       else{
-        const final={}; ranking(r).forEach(x=>{ final[x.pid]=[x.rank,x.score]; });
+        const final={}; ranking(r).forEach(x=>{ final[x.pid]=[x.rank,x.score,x.dead?1:0]; });
         step({phase:'end',final});
       }
     }
     else if(m.phase==='end') step({phase:'lobby'});
+  }
+  // 早押しで全員がドボンになったら、残りの問題は出さない
+  function hasNext(r){ const m=r.meta, S=students(r); return m.idx+1<m.qs.length&&!(S.length&&S.every(p=>isDead(m,p))); }
+  // 正解した人を早い順に並べて点をつける。同じ時刻なら同じ順位
+  function speedOrder(r){
+    const i=r.meta.idx, q=Q(r.meta.qs[i]);
+    const list=students(r).map(pid=>({pid,a:ansOf(r,pid,i)})).filter(x=>isRight(q,x.a)).map(x=>({pid:x.pid,t:x.a.t||0})).sort((a,b)=>a.t-b.t);
+    list.forEach((x,k)=>{ x.rank=k&&list[k-1].t===x.t?list[k-1].rank:k+1; x.pts=SPEED_PTS[x.rank-1]||1; });
+    return list;
+  }
+  function speedPoints(r,m){
+    const got={}; let tot=m.tot||{};
+    speedOrder(r).forEach(x=>{ got[x.pid]=x.pts; tot=plus(tot,x.pid,x.pts); });
+    return {phase:'reveal',got,tot};
+  }
+  // 早押しで順番を待っている人（押した順）
+  function queue(r){
+    const m=r.meta, i=m.idx, at=p=>(r.buzz[p]||{})[i];
+    return students(r).filter(p=>at(p)&&canPress(m,p)&&!(m.turn&&m.turn.pid===p)).sort((a,b)=>at(a)-at(b)||a.localeCompare(b));
+  }
+  // 早押しの進行。先生の画面が、順番を決めて正誤を判定する。何か進めたら true
+  function buzzTick(r){
+    const m=r.meta, now=serverNow(), q=Q(m.qs[m.idx]);
+    if(r.busy) return true;
+    const go=f=>{ r.busy=true; step(f).then(()=>{ r.busy=false; }); return true; };
+    if(m.turn){
+      const {pid,at,name}=m.turn, a=ansOf(r,pid,m.idx);
+      const late=now-at>answerMs(q)+GRACE_MS||(m.kick||{})[pid];
+      if(!a&&!late) return true;
+      const k=!a?'late':isRight(q,a)?'ok':'ng';
+      return go(x=>{
+        if(!x.turn||x.turn.pid!==pid||x.turn.at!==at) return null;
+        const c={turn:null,last:{pid,name,k,at:now}};
+        return Object.assign(c,k==='ok'?{phase:'reveal',got:{[pid]:1},tot:plus(x.tot,pid,1)}
+          :{out:Object.assign({},x.out,{[pid]:true}),miss:plus(x.miss,pid,1),startAt:x.startAt+(now-at)});
+      });
+    }
+    if(m.last&&now-m.last.at<BUZZ_PAUSE) return true;
+    const Qu=queue(r), key=m.round+'-'+m.idx;
+    if(Qu.length){
+      if(r.qKey!==key){ r.qKey=key; r.qAt=Date.now(); }
+      if(Date.now()-r.qAt<BUZZ_WAIT) return true;
+      const pid=Qu[0], name=r.members[pid].name;
+      return go(x=>x.turn||(x.out||{})[pid]?null:{turn:{pid,name,at:serverNow()},last:null});
+    }
+    const S=students(r);
+    if(S.length&&!S.some(p=>canPress(m,p))) return go({phase:'reveal'});  // 答えられる人がいなくなった
+    return false;
   }
   function hostTick(){
     const r=room, m=r&&r.meta; if(!m||m.phase!=='ask') return;
@@ -249,6 +330,7 @@
     if(left>0){ const c=$('hReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
     if(!/^game/.test(r.mount||'')) renderHost();
     drawTime($('hTime'),m);
+    if(isBuzz(m)){ drawTurn($('hTurn'),m); if(buzzTick(r)) return; }
     // 自動で締め切るのは時間切れのときだけ。全員が答えても、選び直せるように先生が締め切るまで待つ（2026-12-27 先生）
     const over=m.limit&&-left>=m.limit*1000+GRACE_MS;
     if(over&&r.closing!==m.round+'-'+m.idx){
@@ -256,23 +338,29 @@
       step({phase:'closed'}).then(()=>{ if(r.meta.phase==='ask'&&r.closing===key) r.closing=false; });
     }
   }
+  function drawTurn(el,m){
+    if(el&&m.turn) el.textContent=Math.max(0,Math.ceil((m.turn.at+answerMs(Q(m.qs[m.idx]))-serverNow())/1000));
+  }
   function drawTime(box,m){
     if(!box) return;
     box.classList.toggle('off',!m.limit);
     if(!m.limit) return;
-    const left=Math.max(0,Math.min(1,1-(serverNow()-m.startAt)/(m.limit*1000)));
+    const left=Math.max(0,Math.min(1,1-(clock(m)-m.startAt)/(m.limit*1000)));
     box.firstElementChild.style.width=(m.phase==='ask'?left*100:0)+'%';
     box.classList.toggle('low',left<.25);
   }
   // 正解数の多い順。同じなら正解した問題の回答時間の合計が短い順
+  // スピードは得点順。早押しは得点順で、同じならミスの少ない順。ドボンした人は、残った人のうしろ
   function ranking(r){
-    const qs=r.meta.qs.map(Q);
+    const m=r.meta, qs=m.qs.map(Q);
     const list=students(r).map(pid=>{
       let score=0,t=0;
       qs.forEach((q,i)=>{ const a=ansOf(r,pid,i); if(q&&isRight(q,a)){ score++; t+=a.t||0; } });
-      return {pid,name:r.members[pid].name,score,t};
-    }).sort((a,b)=>b.score-a.score||a.t-b.t);
-    list.forEach((x,i)=>{ x.rank=i&&list[i-1].score===x.score&&list[i-1].t===x.t?list[i-1].rank:i+1; });
+      if(hasPts(m)) score=totOf(m,pid);
+      if(isBuzz(m)) t=missOf(m,pid);
+      return {pid,name:r.members[pid].name,score,t,dead:isDead(m,pid)};
+    }).sort((a,b)=>a.dead-b.dead||b.score-a.score||a.t-b.t);
+    list.forEach((x,i)=>{ const y=list[i-1]; x.rank=y&&y.dead===x.dead&&y.score===x.score&&y.t===x.t?list[i-1].rank:i+1; });
     return list;
   }
   // idx 問目までの正解数と、連続正解の数
@@ -287,17 +375,20 @@
     if(m.phase==='lobby') return renderLobby(r);
     if(m.phase==='end') return renderFinal(r);
     if(m.phase==='ask'&&serverNow()<m.startAt){
-      if(mount(r,'ready')) $('mon').innerHTML=`<div class="ready"><div>${esc(QS.scopeLabel(m.genre))}　全${m.qs.length}問</div><div class="num" id="hReady"></div></div>`;
+      if(mount(r,'ready')) $('mon').innerHTML=`<div class="ready"><div>${esc(QS.scopeLabel(m.genre))}　全${m.qs.length}問</div>${m.style?`<div class="rule">${ruleText(m)}</div>`:''}<div class="num" id="hReady"></div></div>`;
       return;
     }
     renderGame(r);
   }
+  const ruleText=m=>isBuzz(m)
+    ? `🔔 早押し：わかったらボタンを押す。正解で1点${m.dobon?`、ミス${m.dobon}回でドボン`:''}`
+    : '⚡ スピード：早く正解した人から 15・12・10・9・8…点';
   function mount(r,key){ if(r.mount===key) return false; r.mount=key; return true; }
 
   function renderLobby(r){
     const mon=$('mon'), url=location.origin+location.pathname+'#'+r.code;
     if(mount(r,'lobby')){
-      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT,calc:''},load(SET_KEY,{}));
+      const set=Object.assign({field:'ino',genre:'',n:10,limit:30,limitKy:KY_LIMIT,calc:'',style:'',dobon:3},load(SET_KEY,{}));
       const qr=qrcode(0,'M'); qr.addData(url); qr.make();
       const opt=(v,cur,label)=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`;
       mon.innerHTML=`<div class="lobby">
@@ -310,6 +401,8 @@
             <div class="panelbox mems"><b id="hCount"></b><div class="memlist" id="hMems"></div></div>
             <div class="panelbox">
               <div class="sets">
+                <label class="w2">遊び方<select id="sStyle">${STYLES.map(([v,l])=>opt(v,set.style,l)).join('')}</select></label>
+                <label id="lDobon">ドボン<select id="sDobon">${DOBON_OPTS.map(n=>opt(n,set.dobon,n?'ミス'+n+'回':'なし')).join('')}</select></label>
                 <label>分野<select id="sField">${QS.fieldList().map(f=>opt(f.key,set.field,f.label)).join('')}</select></label>
                 <label>範囲<select id="sScope"></select></label>
                 <label id="lCalc">計算問題<select id="sCalc">${[['','すべて'],['nocalc','計算なし'],['calc','計算あり']].map(([v,l])=>opt(v,set.calc,l)).join('')}</select></label>
@@ -329,6 +422,8 @@
       // 共通テストセットは記述が長いので、制限時間を別に覚えておく
       const field=()=>{ scopes(); $('sLimit').value=KY.isKyotsu($('sField').value)?set.limitKy:set.limit; };
       $('sField').onchange=field; $('sCalc').onchange=scopes; field();
+      const styles=()=>{ $('lDobon').hidden=$('sStyle').value!=='buzz'; };
+      $('sStyle').onchange=styles; styles();
       $('hNext').onclick=next; $('hFull').onclick=full;
       $('hBye').onclick=()=>{ if(confirm('ルームを閉じます。生徒の画面も終了します。よろしいですか？')) r.ref.child('meta').update({phase:'bye',created:0}).catch(()=>toast('閉じられませんでした')); };
       $('hMems').onclick=e=>{
@@ -347,7 +442,7 @@
   }
 
   // 共通テストセットは画面の割り付けが違うので、作り直す単位を分ける
-  const gameKey=(m,q)=>'game:'+(m.view==='choices'?'choices':'grid')+(q.long?':long':'');
+  const gameKey=(m,q)=>'game:'+(m.view==='choices'?'choices':'grid')+(q.long?':long':'')+(m.style?':'+m.style:'');
   function renderGame(r){
     const m=r.meta, q=Q(m.qs[m.idx]), view=m.view==='choices'?'choices':'grid';
     if(!q){ toast('問題データを読み込めませんでした。ページを読み込み直してください'); return; }
@@ -356,6 +451,7 @@
       $('mon').innerHTML=`
         <div class="top"><span class="no" id="hNo"></span><span class="tag" id="hTag"></span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="time" id="hTime"><i></i></div>
+        ${isBuzz(m)?'<div class="buzzbar" id="hBuzz"></div>':''}
         <div class="stage ${view}${q.long?' long':''}">${view==='grid'
           ? `<div class="strip">${qa}</div><div class="cells" id="hCells"></div>`
           : `<div class="left">${qa}</div><div class="rows" id="hRows"></div>`}</div>
@@ -370,19 +466,39 @@
     const S=students(r), i=m.idx, done=S.filter(p=>ansOf(r,p,i)).length;
     $('hNo').textContent=`第${i+1}問 / ${m.qs.length}`;
     $('hTag').textContent=q.genre;
-    $('hNext').textContent=m.phase==='ask'?'締め切る':m.phase==='closed'?'正解発表':i+1<m.qs.length?'次の問題へ':'結果を見る';
+    $('hNext').textContent=m.phase==='ask'?'締め切る':m.phase==='closed'?'正解発表':hasNext(r)?'次の問題へ':'結果を見る';
     drawTime($('hTime'),m);
     const stmts=q.long&&!q.combo&&view==='grid'?q.choices.map((c,k)=>`<div class="st${m.phase==='reveal'&&c.ok?' ok':''}"><b>${NUM[k]}</b><span>${c.html}</span></div>`).join(''):'';
     if(setHTML($('hQ'),imgOf(q.pic)+`<div class="qtext">${q.q}${stmts}${q.multi?'<div class="muted">あてはまるものをすべて選ぶ</div>':''}</div>`)) fit($('hQ').querySelector('.qtext'),$('hQ'),2.3);
+    if(isBuzz(m)) renderBuzz(r,S);
     const right=S.filter(p=>isRight(q,ansOf(r,p,i))).length;
     const side=$('hSide');
     if(m.phase==='reveal'){
-      if(setHTML(side,`<div class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</div><div><b>${S.length}人中 ${right}人が正解</b></div><div>${q.exps&&view==='choices'?'':q.explanation}</div>`)) fit(side,side.parentElement,1.35);
+      if(setHTML(side,`<div class="right">正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</div>${isBuzz(m)?'':`<div><b>${S.length}人中 ${right}人が正解</b></div>`}${m.style==='speed'?fastHTML(r):''}<div>${q.exps&&view==='choices'?'':q.explanation}</div>`)) fit(side,side.parentElement,1.35);
+    }else if(isBuzz(m)){
+      const top=ranking(r).filter(x=>x.score>0).slice(0,3);
+      if(setHTML(side,`<b>いまの順位</b>${top.map(x=>`<div>${['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'} ${nameChip(r,x.pid)} <b>${x.score}点</b></div>`).join('')||'<div class="muted">まだ得点した人はいません</div>'}`)) fit(side,side.parentElement,1.35);
     }else{
       side.style.fontSize='';
       setHTML(side,`<div class="count"><b>${done}</b><small> / ${S.length}人 ${m.phase==='closed'?'回答（締切）':'回答ずみ'}</small></div>${m.phase==='ask'&&S.length&&done===S.length?'<div class="right">全員回答！</div>':''}`);
     }
     if(view==='grid') renderCells(r,q,S); else renderRows(r,q,S);
+  }
+  const nameChip=(r,p)=>`<span class="chip${colorOf(r.members,p)}">${esc((r.members[p]||{}).name)}</span>`;
+  const fastHTML=r=>{
+    const o=speedOrder(r).filter(x=>(r.meta.got||{})[x.pid]).slice(0,3);
+    return o.length?`<div class="fast">${o.map(x=>`<span>⚡${nameChip(r,x.pid)} ${(x.t/1000).toFixed(1)}秒 <b>+${r.meta.got[x.pid]}</b></span>`).join('')}</div>`:'';
+  };
+  // 早押しの帯：いま答える人、判定、順番待ち
+  function renderBuzz(r,S){
+    const m=r.meta, L=m.last, Qu=queue(r), chip=x=>`<span class="chip${colorOf(r.members,x.pid)}">${esc(x.name)}</span>`;
+    let cls='', html;
+    if(m.turn){ cls='turn'; html=`🔔 ${chip(m.turn)} <span>さん、答えをどうぞ！</span><b class="sec" id="hTurn"></b>`; }
+    else if(L&&L.k==='ok'){ cls='ok'; html=`<b>○ 正解！</b> ${chip(L)} <span>+1点</span>`; }
+    else if(L){ cls='ng'; html=`<b>${L.k==='late'?'時間切れ':'× ちがいます'}</b> ${chip(L)}${isDead(m,L.pid)?'<b>💥 ドボン！</b>':''}`; }
+    else html=`<span>${m.phase==='ask'?'わかった人は「早押し」ボタン！':'この問題は、ここまで'}</span>`;
+    if(m.phase==='ask'&&Qu.length) html+=`<span class="qu">次 ${Qu.slice(0,5).map(p=>nameChip(r,p)).join('')}${Qu.length>5?' ほか'+(Qu.length-5)+'人':''}</span>`;
+    const el=$('hBuzz'); el.className='buzzbar '+cls; setHTML(el,html); drawTurn($('hTurn'),m);
   }
   // 枠に入る大きさまで文字を小さくする（em は枠の文字の大きさに対して）
   function fit(el,box,em){
@@ -421,26 +537,42 @@
       const a=ansOf(r,p,i), rev=m.phase==='reveal', ok=rev&&isRight(q,a);
       const sc=scoreOf(r,p,rev?i:i-1);
       const cls=rev?(ok?'ok':a?'ng':'miss'):a?'done':m.phase==='closed'?'miss':'';
+      if(isBuzz(m)) return buzzCell(r,q,p,el);
       const cn='cell '+cls+(r.conn[p]===true?'':' off');
       if(el.className!==cn) el.className=cn;
       const mk=rev&&a?`<div class="mk">${ok?'○':'×'}</div>`:`<div class="mk word">${a?'回答ずみ':rev||m.phase==='closed'?'未回答':'考え中'}</div>`;
       const pick=rev&&a&&!q.ox?picksOf(a).map(k=>NUM[k]).join('')+'　':'';
-      setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div>${mk}<div class="pt">${pick}<span>${sc.score}問正解</span>${sc.streak>=3?` <span>🔥${sc.streak}</span>`:''}</div>`);
+      setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div>${mk}<div class="pt">${pick}${m.style==='speed'?`<span>${rev&&(m.got||{})[p]?'+'+m.got[p]+'　':''}${totOf(m,p)}点</span>`:`<span>${sc.score}問正解</span>`}${sc.streak>=3?` <span>🔥${sc.streak}</span>`:''}</div>`);
     });
     layoutCells(S.length);
   }
 
+  function buzzCell(r,q,p,el){
+    const m=r.meta, a=ansOf(r,p,m.idx), wait=queue(r).indexOf(p), ask=m.phase==='ask';
+    const [cls,mk]=(m.got||{})[p]?['ok','○']:(m.out||{})[p]?['ng','×']:m.turn&&m.turn.pid===p?['turn','🔔']
+      :isDead(m,p)?['miss','ドボン']:ask&&wait>=0?['done',wait+1+'番目']:['',''];
+    const cn='cell '+cls+(r.conn[p]===true?'':' off');
+    if(el.className!==cn) el.className=cn;
+    const pick=a&&!q.ox&&cls!=='turn'?picksOf(a).map(k=>NUM[k]).join('')+'　':'';
+    setHTML(el,`<div class="nm">${esc(r.members[p].name)}</div><div class="mk${mk.length>1&&cls!=='turn'?' word':''}">${mk}</div><div class="pt">${pick}<span>${totOf(m,p)}点</span> <span>${isDead(m,p)&&cls==='ng'?'💥ドボン':missText(m,p)}</span></div>`);
+  }
+
   /* ---------- 画面2：選択肢と、選んだ人の名前 ---------- */
   function renderRows(r,q,S){
-    const m=r.meta, i=m.idx, show=m.phase!=='ask', rev=m.phase==='reveal';
-    const chip=p=>`<span class="chip${colorOf(r.members,p)}">${esc(r.members[p].name)}</span>`;
+    const m=r.meta, i=m.idx, buzz=isBuzz(m), show=buzz||m.phase!=='ask', rev=m.phase==='reveal';
+    const chip=p=>nameChip(r,p)+(rev&&m.style==='speed'&&(m.got||{})[p]?`<b class="gp">+${m.got[p]}</b>`:'');
+    // 早押しは判定がすんだ人だけ出す。スピードの正解発表は早い順
+    const T=p=>(ansOf(r,p,i)||{}).t||0;
+    if(buzz) S=S.filter(p=>(m.out||{})[p]||(m.got||{})[p]);
+    else if(rev&&m.style==='speed') S=S.slice().sort((a,b)=>T(a)-T(b));
     let html=q.choices.map((c,k)=>{
       const who=show?S.filter(p=>{ const x=picksOf(ansOf(r,p,i)); return x&&x.includes(k); }):[];
-      return `<div class="row${show?'':' wide'}${rev?(c.ok?' ok':' dim'):''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</div>`
-        +(show?`<div class="who">${who.map(chip).join('')}</div><div class="n">${who.length}<small>人</small></div>`:'')+'</div>';
+      const cols=buzz?who.length>0:show;  // 早押しは、選んだ人がいる行だけ名前の欄を出す
+      return `<div class="row${cols?'':' wide'}${rev?(c.ok?' ok':' dim'):''}"><b>${q.ox?(k?'×':'○'):k+1}</b><div class="txt">${q.ox?(k?'まちがい':'正しい'):imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</div>`
+        +(cols?`<div class="who">${who.map(chip).join('')}</div>${buzz?'':`<div class="n">${who.length}<small>人</small></div>`}`:'')+'</div>';
     }).join('');
     const yet=S.filter(p=>!ansOf(r,p,i));
-    if(yet.length) html+=`<div class="row none"><div class="txt">${show?'未回答':'考え中'}</div><div class="who">${yet.map(chip).join('')}</div></div>`;
+    if(yet.length&&!buzz) html+=`<div class="row none"><div class="txt">${show?'未回答':'考え中'}</div><div class="who">${yet.map(chip).join('')}</div></div>`;
     const box=$('hRows');
     box.classList.toggle('many',q.choices.length>4);
     box.classList.toggle('combo',!!q.combo);
@@ -459,16 +591,16 @@
     if(mount(r,'end:'+m.round)){
       $('mon').innerHTML=`<div class="top"><span class="no">結果発表</span><span class="tag">${esc(QS.scopeLabel(m.genre))}</span><span class="code">コード <b>${esc(r.code)}</b></span></div>
         <div class="final"><div class="panelbox"><h2>🏆 ランキング</h2><div class="scroll" id="hRank"></div></div>
-        <div class="panelbox"><h2>まちがいが多かった問題</h2><div class="scroll" id="hHard"></div></div></div>
+        <div class="panelbox"><h2>${isBuzz(m)?'だれも正解できなかった問題':'まちがいが多かった問題'}</h2><div class="scroll" id="hHard"></div></div></div>
         <div class="ctrl"><button class="btn main" id="hNext">もう一度（待機画面へ）</button><span class="sp"></span>${themeBtn()}<button class="btn quiet fs" id="hFull">全画面</button></div>`;
       $('hNext').onclick=next; $('hFull').onclick=full;
     }
     // 前の画面に出すのは上位10人まで。全員の順位は各自の画面に出る
-    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3?' t':''}"><span class="p">${['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${esc(x.name)}</span><span>${x.score} / ${m.qs.length}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
+    setHTML($('hRank'),ranking(r).slice(0,10).map(x=>`<div class="rank${x.rank<=3&&x.score?' t':''}"><span class="p">${x.score&&['🥇','🥈','🥉'][x.rank-1]||x.rank+'位'}</span><span class="nm">${esc(x.name)}</span><span>${hasPts(m)?x.score+'点':`${x.score} / ${m.qs.length}`}${isBuzz(m)?` <small>${x.dead?'💥ドボン':missText(m,x.pid)}</small>`:''}</span></div>`).join('')+(students(r).length>10?'<div class="muted">11位からは自分の画面で確認できます</div>':''));
     const S=students(r);
     const hard=m.qs.map((id,i)=>{ const q=Q(id); return {q,i,n:S.filter(p=>q&&isRight(q,ansOf(r,p,i))).length}; })
-      .filter(x=>x.q&&x.n<S.length).sort((a,b)=>a.n-b.n).slice(0,3);
-    setHTML($('hHard'),hard.map(x=>`<div class="hard"><b>第${x.i+1}問　${S.length}人中 ${x.n}人が正解</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div class="right">正解 ${rightHTML(x.q)}</div></div>`).join('')||'<div>全員が全問正解！ 🎉</div>');
+      .filter(x=>x.q&&x.i<=(m.idx|0)&&(isBuzz(m)?!x.n:x.n<S.length)).sort((a,b)=>a.n-b.n).slice(0,3);
+    setHTML($('hHard'),hard.map(x=>`<div class="hard"><b>第${x.i+1}問${isBuzz(m)?'':`　${S.length}人中 ${x.n}人が正解`}</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div class="right">正解 ${rightHTML(x.q)}</div></div>`).join('')||`<div>${isBuzz(m)?'すべての問題で正解が出ました！':'全員が全問正解！'} 🎉</div>`);
   }
 
   document.addEventListener('keydown',e=>{
@@ -491,7 +623,7 @@
     if(bad) throw bad.reason;
     closeRoom();
     const r=room=newRoom(code);
-    Object.assign(r,{me:m,name,ans:{},ansRound:null,sel:[],selKey:'',render:renderStudent});
+    Object.assign(r,{me:m,name,ans:{},buzz:{},ansRound:null,sel:[],selKey:'',render:renderStudent});
     history.replaceState(null,'',location.pathname+location.search+'#'+code);
     await r.ref.child('members/'+m.pid).set({name,joined:(mem[m.pid]&&mem[m.pid].joined)||serverNow()});
     if(room!==r) return;
@@ -505,13 +637,10 @@
       r.meta=meta;
       if(meta.round&&r.ansRound!==meta.round){
         if(r.ansOff) r.ansOff();
-        r.ansRound=meta.round; r.ans={}; r.logged=false;
+        r.ansRound=meta.round; r.ans={}; r.buzz={}; r.logged=false;
         // 前の画面と同じ色を自分の名前にも付ける
         r.ref.child('members').once('value').then(x=>{ r.color=colorOf(x.val()||{},m.pid); if(room===r) renderStudent(); }).catch(()=>{});
-        const ref=r.ref.child('ans_'+meta.round+'/'+m.pid);
-        const cb=s2=>{ r.ans=s2.val()||{}; renderStudent(); };
-        r.ansOff=()=>ref.off('value',cb);
-        ref.on('value',cb);
+        r.ansOff=watchRound(r,'/'+m.pid,renderStudent);
       }
       if(meta.phase!=='lobby') preload(r,(meta.idx|0)+1);
       renderStudent();
@@ -521,16 +650,26 @@
       const mt=r.meta; if(room!==r||!mt||mt.phase!=='ask') return;
       const left=mt.startAt-serverNow();
       if(left>0){ const c=$('sReady'); if(c) c.textContent=Math.ceil(left/1000); return; }
-      drawTime($('sTime'),mt);
-      const open=canAnswer(mt);
+      drawTime($('sTime'),mt); drawTurn($('sTurn'),mt);
+      const open=openKey(r);
       if(r.open!==open){ r.open=open; renderStudent(); }
     },100);
   }
-  const canAnswer=m=>m.phase==='ask'&&serverNow()>=m.startAt&&(!m.limit||serverNow()-m.startAt<m.limit*1000);
+  const inTime=m=>m.phase==='ask'&&serverNow()>=m.startAt&&(!m.limit||clock(m)-m.startAt<m.limit*1000);
+  // 早押しは、自分の番のあいだに1回だけ答えられる
+  const canAnswer=(m,r=room)=>isBuzz(m)
+    ? m.phase==='ask'&&!!m.turn&&m.turn.pid===r.me.pid&&!r.ans[m.idx]&&serverNow()<m.turn.at+answerMs(Q(m.qs[m.idx]))
+    : inTime(m);
+  const openKey=r=>[inTime(r.meta),canAnswer(r.meta,r)].join();  // 時間がたつと変わる、画面の状態
+  function press(){
+    const r=room, m=r.meta;
+    if(!isBuzz(m)||!inTime(m)||!canPress(m,r.me.pid)||r.buzz[m.idx]) return;
+    r.ref.child('buzz_'+m.round+'/'+r.me.pid+'/'+m.idx).set(Math.round(serverNow())).catch(e=>{ console.warn('[CLASS]',e); toast('送れませんでした。もう一度押してね'); });
+  }
   function send(picked){
     const r=room, m=r.meta, i=m.idx, q=Q(m.qs[i]);
     if(!canAnswer(m)||!picked.length) return;
-    const a={c:picked.slice().sort().join(''),t:Math.max(0,Math.round(serverNow()-m.startAt))};
+    const a={c:picked.slice().sort().join(''),t:Math.max(0,Math.round(clock(m)-m.startAt))};
     r.ref.child('ans_'+m.round+'/'+r.me.pid+'/'+i).set(a).catch(e=>{ console.warn('[CLASS]',e); toast('回答を送れませんでした。もう一度押してね'); });
     if(!m.log) return;
     const lg=logRef(r,m.round).child('p/'+r.me.pid);
@@ -539,14 +678,15 @@
   }
   function renderStudent(){
     const r=room, m=r&&r.meta, box=$('stu'); if(!m||!box) return;
-    r.open=canAnswer(m);  // 今の表示の状態。端末の時計が遅れていて出題前と判断したときも、時間になれば tick が描き直す
+    r.open=openKey(r);  // 今の表示の状態。端末の時計が遅れていて出題前と判断したときも、時間になれば tick が描き直す
     const i=m.idx|0, inGame=['ask','closed','reveal'].includes(m.phase);
     const upto=m.phase==='reveal'?i+1:i;
     const got=inGame?m.qs.slice(0,upto).filter((id,k)=>isRight(Q(id),r.ans[k])).length:0;
-    const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span><span>${got}問正解</span>`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
+    const my=r.me.pid, score=hasPts(m)?`<span>${totOf(m,my)}点${isBuzz(m)?'・'+missText(m,my):''}</span>`:`<span>${got}問正解</span>`;
+    const head=`<div class="shead"><span class="nm"><span class="chip${r.color||''}">${esc(r.name)}</span></span>${online?'':'<span class="net">再接続中…</span>'}${inGame?`<span>${i+1}/${m.qs.length}問目</span>${score}`:`<span>コード ${esc(r.code)}</span>`}${themeBtn('mini')}</div>`;
     if(m.phase==='lobby'){ setHTML(box,head+`<div class="wait"><div class="big">参加できました！</div><div>前の画面を見て、始まるのを待ってね</div></div>`); return; }
     if(m.phase==='end'){ renderStudentEnd(r,box,head); return; }
-    if(m.phase==='ask'&&serverNow()<m.startAt){ setHTML(box,head+'<div class="wait"><div>まもなくスタート</div><div class="num" id="sReady"></div></div>'); return; }
+    if(m.phase==='ask'&&serverNow()<m.startAt){ setHTML(box,head+`<div class="wait"><div>まもなくスタート</div>${m.style?`<div>${ruleText(m)}</div>`:''}<div class="num" id="sReady"></div></div>`); return; }
     const q=Q(m.qs[i]), a=r.ans[i]||null, open=canAnswer(m), rev=m.phase==='reveal', sent=picksOf(a);
     const key=m.round+'-'+i;
     if(r.selKey!==key){ r.selKey=key; r.sel=sent||[]; }
@@ -557,15 +697,16 @@
       return `<button class="sc${rev?(c.ok?' ok':on?' ng':''):on?' sel':''}" data-i="${k}" aria-pressed="${on}" ${open?'':'disabled'}>${q.ox?'':`<b>${k+1}</b>`}<span>${imgOf(c.html)}${rev&&q.exps?`<div class="exp">${q.exps[k]}</div>`:''}</span></button>`;
     }).join('');
     let foot;
-    if(rev){
+    if(isBuzz(m)&&!rev) foot=buzzFoot(r,m,a,open,q);
+    else if(rev){
       const ok=isRight(q,a);
-      foot=`<div class="result ${ok?'ok':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':'未回答'}</b>${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
+      foot=`<div class="result ${ok?'ok':isBuzz(m)&&!a?'':'ng'}"><b class="mark">${ok?'○ 正解！':a?'× 残念':isBuzz(m)?'この問題の答え':'未回答'}${(m.got||{})[my]?` +${m.got[my]}点`:''}</b>${ok?'':`<div><b>正解 ${q.long&&!q.combo?rightNo(q):rightHTML(q)}</b></div>`}<div>${q.exps?'解説は、それぞれの記述の下にあります':q.explanation}</div></div>`;
     }else if(!open) foot='<div class="status">締切！ 前の画面に注目</div>';
     else foot=(q.multi?`<button class="btn main" id="sDecide" ${!r.sel.length||same?'disabled':''}>${sent?'この答えに変える':'決定'}</button>`:'')
       +(sent?'<div class="status">送りました。締切までは変えられます</div>':`<div class="muted" style="text-align:center">${q.multi?'あてはまるものをすべて選んで「決定」':'答えを1つ選んでね'}</div>`);
     const changed=setHTML(box,head+`<div class="time" id="sTime"><i></i></div><div class="sq">${imgOf(q.pic)}<div>${q.q}</div></div>
       <div class="schoices${q.ci?' imgs':''}${q.ox?' ox':''}${q.combo?' combo':''}">${choices}</div>${foot}`);
-    drawTime($('sTime'),m);
+    drawTime($('sTime'),m); drawTurn($('sTurn'),m);
     if(!changed) return;
     box.querySelectorAll('.sc').forEach(b=>b.onclick=()=>{
       const k=+b.dataset.i;
@@ -573,18 +714,33 @@
       r.sel=r.sel.includes(k)?r.sel.filter(x=>x!==k):r.sel.concat(k);
       renderStudent();
     });
+    if($('sBuzz')) $('sBuzz').onclick=press;
     if($('sDecide')) $('sDecide').onclick=()=>send(r.sel);
     if(r.scrolled!==key+m.phase){  // 新しい問題は上から、正解発表は解説が見えるところまで
       r.scrolled=key+m.phase;
       if(rev) box.querySelector('.result').scrollIntoView({block:'nearest',behavior:'smooth'}); else if(m.phase==='ask') scrollTo(0,0);
     }
   }
+  // 早押しのとき、画面の下に固定する部分
+  function buzzFoot(r,m,a,open,q){
+    const my=r.me.pid, t=m.turn, L=m.last;
+    let s;
+    if(open) s=`<div class="status big">あなたの番！ 答えを選んでね <b id="sTurn"></b></div>${q.multi?`<button class="btn main" id="sDecide" ${r.sel.length?'':'disabled'}>決定</button>`:''}`;
+    else if(isDead(m,my)) s='<div class="status">💥 ドボン！ ここからは前の画面で応援してね</div>';
+    else if((m.out||{})[my]) s='<div class="status">この問題はお休み。次の問題でがんばろう</div>';
+    else if(m.phase!=='ask') s='<div class="status">締切！ 前の画面に注目</div>';
+    else if(t&&t.pid===my) s=`<div class="status">${a?'判定中…':'時間切れ'}</div>`;
+    else if(r.buzz[m.idx]) s=`<div class="status">押しました。${t?`${esc(t.name)}さんの次に、順番を待ってね`:'順番を待ってね'}</div>`;
+    else if(!inTime(m)) s='<div class="status">締切！ 前の画面に注目</div>';
+    else s=(t?`<div class="muted">${esc(t.name)}さんが答えています。押すと次の順番に並べます</div>`:L?`<div class="muted">${esc(L.name)}さんはちがいました。まだ答えられます</div>`:'')+'<button class="buzzbtn" id="sBuzz">早押し</button>';
+    return `<div class="bfoot">${s}</div>`;
+  }
   function renderStudentEnd(r,box,head){
     const m=r.meta, f=(m.final||{})[r.me.pid];
-    const wrong=m.qs.map((id,i)=>({q:Q(id),i})).filter(x=>x.q&&!isRight(x.q,r.ans[x.i]));
-    const score=m.qs.length-wrong.length;
-    if(setHTML(box,head+`<div class="card" style="text-align:center"><div class="sq">${m.qs.length}問中 ${score}問正解</div>${f?`<div class="wait"><div class="big">${f[0]}位</div></div>`:''}</div>
-      <div class="card"><h2>${wrong.length?'まちがえた問題':'全問正解！ 🎉'}</h2>${wrong.map(x=>`<div class="rev"><b>第${x.i+1}問</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div><b>正解 ${rightHTML(x.q)}</b></div><div class="muted">${x.q.explanation}</div></div>`).join('')}</div>`)) scrollTo(0,0);
+    const wrong=m.qs.map((id,i)=>({q:Q(id),i})).filter(x=>x.q&&!isRight(x.q,r.ans[x.i])&&(!isBuzz(m)||r.ans[x.i])&&x.i<=(m.idx|0));
+    const score=m.qs.filter((id,i)=>isRight(Q(id),r.ans[i])).length;
+    if(setHTML(box,head+`<div class="card" style="text-align:center"><div class="sq">${hasPts(m)?`${totOf(m,r.me.pid)}点（${score}問正解）`:`${m.qs.length}問中 ${score}問正解`}</div>${f?`<div class="wait"><div class="big">${f[0]}位</div>${f[2]?'<div>💥 ドボン</div>':''}</div>`:''}</div>
+      <div class="card"><h2>${wrong.length?'まちがえた問題':isBuzz(m)?'まちがえた問題はありません':'全問正解！ 🎉'}</h2>${wrong.map(x=>`<div class="rev"><b>第${x.i+1}問</b>${imgOf(x.q.pic)}<div>${x.q.q}</div><div><b>正解 ${rightHTML(x.q)}</b></div><div class="muted">${x.q.explanation}</div></div>`).join('')}</div>`)) scrollTo(0,0);
   }
 
   /* ================= 起動 ================= */
